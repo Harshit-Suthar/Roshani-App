@@ -1,0 +1,394 @@
+package com.example.learnhub
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.learnhub.data.CourseEntity
+import com.example.learnhub.ui.theme.*
+
+@Composable
+fun CourseManagementScreen(
+    courses: List<CourseEntity>,
+    onAddCourse: (
+        String, String, String, String, String
+    ) -> Unit,
+    onUpdateCourse: (
+        String, String, String, String, String
+    ) -> Unit,
+    onDeleteCourse: (CourseEntity) -> Unit,
+    onBack: () -> Unit
+) {
+
+    var showDialog by remember { mutableStateOf(false) }
+    var courseToDelete by remember {
+        mutableStateOf<CourseEntity?>(null)
+    }
+    var editingCourse by remember {
+        mutableStateOf<CourseEntity?>(null)
+    }
+
+    var title by remember { mutableStateOf("") }
+    var instructor by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var duration by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf("") }
+
+    Scaffold(
+        containerColor = AppBackground,
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = {
+                    editingCourse = null
+                    title = ""
+                    instructor = ""
+                    description = ""
+                    duration = ""
+                    category = ""
+                    showDialog = true
+                },
+                containerColor = RoyalNavy,
+                contentColor = PureWhite,
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Text(
+                    text = "+",
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    ) { paddingValues ->
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(AppBackground)
+                .statusBarsPadding()
+                .padding(paddingValues)
+                .padding(horizontal = 20.dp, vertical = 16.dp)
+        ) {
+            LearnHubTopBar(
+                title = "Course Management",
+                subtitle = "${courses.size} courses in database",
+                onBack = onBack
+            )
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(bottom = 80.dp)
+            ) {
+                if (courses.isEmpty()) {
+                    item {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            color = SurfaceTint,
+                            border = BorderStroke(1.dp, OutlineBorder)
+                        ) {
+                            Text(
+                                text = "No courses available.",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = NavyAbyss,
+                                modifier = Modifier.padding(20.dp)
+                            )
+                        }
+                    }
+                }
+
+                items(
+                    items = courses,
+                    key = { it.title },
+                    contentType = { "managed_course" }
+                ) { course ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        color = PureWhite,
+                        border = BorderStroke(1.dp, OutlineBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = course.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NavyAbyss,
+                                    modifier = Modifier.weight(1f)
+                                )
+
+                                Spacer(modifier = Modifier.width(8.dp))
+
+                                Surface(
+                                    color = IceSky.copy(alpha = 0.7f),
+                                    shape = RoundedCornerShape(50)
+                                ) {
+                                    Text(
+                                        text = course.duration,
+                                        color = RoyalNavy,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "Instructor: ${course.instructor}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "Category: ${course.category}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SteelBlue,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Duration: ${course.duration}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+
+                            HorizontalDivider(color = OutlineBorder)
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        editingCourse = course
+                                        title = course.title
+                                        instructor = course.instructor
+                                        description = course.description
+                                        duration = course.duration
+                                        category = course.category
+                                        showDialog = true
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, SteelBlue),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = SurfaceTint,
+                                        contentColor = RoyalNavy
+                                    )
+                                ) {
+                                    Text("Edit", fontWeight = FontWeight.SemiBold)
+                                }
+
+                                TextButton(
+                                    onClick = {
+                                        courseToDelete = course
+                                    },
+                                    colors = ButtonDefaults.textButtonColors(
+                                        contentColor = DangerRed
+                                    )
+                                ) {
+                                    Text("Delete", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showDialog = false
+            },
+            containerColor = PureWhite,
+            titleContentColor = NavyAbyss,
+            title = {
+                Text(
+                    text = if (editingCourse == null) {
+                        "Add Course"
+                    } else {
+                        "Edit Course"
+                    },
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("Course Title") },
+                        enabled = editingCourse == null,
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = learnHubTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = instructor,
+                        onValueChange = { instructor = it },
+                        label = { Text("Instructor") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = learnHubTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = description,
+                        onValueChange = { description = it },
+                        label = { Text("Description") },
+                        minLines = 2,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = learnHubTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = duration,
+                        onValueChange = { duration = it },
+                        label = { Text("Duration") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = learnHubTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = category,
+                        onValueChange = { category = it },
+                        label = { Text("Category") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = learnHubTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (
+                            title.isNotBlank() &&
+                            instructor.isNotBlank() &&
+                            description.isNotBlank() &&
+                            duration.isNotBlank() &&
+                            category.isNotBlank()
+                        ) {
+                            val existingCourse = editingCourse
+
+                            if (existingCourse == null) {
+                                onAddCourse(
+                                    title,
+                                    instructor,
+                                    description,
+                                    duration,
+                                    category
+                                )
+                            } else {
+                                onUpdateCourse(
+                                    existingCourse.title,
+                                    instructor,
+                                    description,
+                                    duration,
+                                    category
+                                )
+                            }
+
+                            showDialog = false
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RoyalNavy,
+                        contentColor = PureWhite
+                    )
+                ) {
+                    Text("Save", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showDialog = false
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = TextSecondary
+                    )
+                ) {
+                    Text("Cancel", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        )
+    }
+
+    courseToDelete?.let { course ->
+        AlertDialog(
+            onDismissRequest = {
+                courseToDelete = null
+            },
+            containerColor = PureWhite,
+            titleContentColor = NavyAbyss,
+            title = {
+                Text(
+                    text = "Delete Course?",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "Are you sure you want to delete \"${course.title}\"?",
+                    color = TextPrimary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteCourse(course)
+                        courseToDelete = null
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DangerRed,
+                        contentColor = PureWhite
+                    )
+                ) {
+                    Text("Delete", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        courseToDelete = null
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = TextSecondary
+                    )
+                ) {
+                    Text("Cancel", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        )
+    }
+}

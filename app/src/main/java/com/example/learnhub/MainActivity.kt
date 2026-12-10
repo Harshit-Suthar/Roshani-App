@@ -1,0 +1,2387 @@
+
+package com.example.learnhub
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import com.example.learnhub.data.AnnouncementEntity
+import com.example.learnhub.data.QuizResultEntity
+import com.example.learnhub.data.CourseEntity
+import com.example.learnhub.data.EnrollmentEntity
+import com.example.learnhub.data.LearnHubDatabase
+import com.example.learnhub.data.LessonProgressEntity
+import com.example.learnhub.data.UserEntity
+import com.example.learnhub.ui.theme.*
+import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import android.content.Context
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import android.view.ViewGroup
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.platform.LocalContext
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+
+data class Course(
+    val title: String,
+    val instructor: String,
+    val progress: Float = 0f,
+    val description: String = "",
+    val duration: String = "",
+    val category: String = ""
+)
+
+data class Lesson(
+    val id: Int,
+    val title: String,
+    val videoUrl: String,
+    val duration: String
+)
+
+data class Chapter(
+    val title: String,
+    val lessons: List<Lesson>
+)
+
+val androidChapters = listOf(
+
+    Chapter(
+        title = "Chapter 1: Introduction",
+        lessons = listOf(
+            Lesson(
+                1,
+                "Introduction to Android",
+                "https://www.youtube.com/watch?v=VIDEO_ID_1",
+                "10 min"
+            ),
+            Lesson(
+                2,
+                "Installing Android Studio",
+                "https://www.youtube.com/watch?v=VIDEO_ID_2",
+                "15 min"
+            )
+        )
+    ),
+
+    Chapter(
+        title = "Chapter 2: Kotlin Basics",
+        lessons = listOf(
+            Lesson(
+                3,
+                "Kotlin Variables",
+                "https://www.youtube.com/watch?v=VIDEO_ID_3",
+                "12 min"
+            ),
+            Lesson(
+                4,
+                "Kotlin Data Types",
+                "https://www.youtube.com/watch?v=VIDEO_ID_4",
+                "14 min"
+            ),
+            Lesson(
+                5,
+                "Kotlin Functions",
+                "https://www.youtube.com/watch?v=VIDEO_ID_5",
+                "18 min"
+            )
+        )
+    ),
+
+    Chapter(
+        title = "Chapter 3: Jetpack Compose",
+        lessons = listOf(
+            Lesson(
+                6,
+                "Introduction to Compose",
+                "https://www.youtube.com/watch?v=VIDEO_ID_6",
+                "16 min"
+            ),
+            Lesson(
+                7,
+                "Creating UI Components",
+                "https://www.youtube.com/watch?v=VIDEO_ID_7",
+                "20 min"
+            )
+        )
+    )
+)
+
+private val sampleCourses = listOf(
+    Course(
+        title = "Android Development",
+        instructor = "John Smith",
+        description = "Learn Android app development using Kotlin and Jetpack Compose.",
+        duration = "8 Weeks",
+        category = "Mobile Development"
+    ),
+    Course(
+        title = "Python Programming",
+        instructor = "Sarah Wilson",
+        description = "Learn Python fundamentals, programming logic and practical projects.",
+        duration = "6 Weeks",
+        category = "Programming"
+    ),
+    Course(
+        title = "Web Development",
+        instructor = "David Brown",
+        description = "Learn HTML, CSS and JavaScript to build modern websites.",
+        duration = "10 Weeks",
+        category = "Web Development"
+    ),
+    Course(
+        title = "Database Management",
+        instructor = "Michael Lee",
+        description = "Understand SQL, database design and database management.",
+        duration = "5 Weeks",
+        category = "Database"
+    ),
+    Course(
+        title = "Artificial Intelligence",
+        instructor = "Emily Davis",
+        description = "Explore artificial intelligence and its practical applications.",
+        duration = "12 Weeks",
+        category = "Artificial Intelligence"
+    )
+)
+
+
+class MainActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        setContent {
+            LearnHubTheme {
+                LearnHubApp()
+            }
+        }
+    }
+}
+
+private val dashboardTabs = listOf(
+    "Home", "Courses", "Learning", "Profile"
+)
+
+@Composable
+fun DashboardScreen(
+    onBrowseCourses: () -> Unit = {},
+    onMyLearning: () -> Unit = {},
+    onOpenProfile: () -> Unit = {},
+    onOpenNotifications: () -> Unit = {},
+    onCreateAnnouncement: () -> Unit = {},
+    unreadAnnouncementCount: Int = 0,
+    userRole: String = "Student",
+    onOpenUserManagement: () -> Unit = {},
+    onOpenCourseManagement: () -> Unit = {},
+    onLogout: () -> Unit = {}
+) {
+
+    var searchText by remember { mutableStateOf("") }
+    var selectedTab by remember { mutableIntStateOf(0) }
+
+    val filteredCourses = remember(searchText) {
+        sampleCourses.filter {
+            it.title.contains(searchText, ignoreCase = true)
+        }
+    }
+
+    Scaffold(
+        containerColor = AppBackground,
+        bottomBar = {
+            Column {
+                HorizontalDivider(color = OutlineBorder, thickness = 1.dp)
+                NavigationBar(
+                    containerColor = PureWhite,
+                    tonalElevation = 0.dp
+                ) {
+                    dashboardTabs.forEachIndexed { index, title ->
+                        NavigationBarItem(
+                            selected = selectedTab == index,
+                            onClick = {
+                                when (index) {
+                                    1 -> onBrowseCourses()
+                                    2 -> onMyLearning()
+                                    3 -> onOpenProfile()
+                                    else -> selectedTab = index
+                                }
+                            },
+                            icon = {
+                                NavGlyph(
+                                    index = index,
+                                    selected = selectedTab == index
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = title,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selectedTab == index) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = RoyalNavy,
+                                selectedTextColor = RoyalNavy,
+                                unselectedIconColor = TextSecondary,
+                                unselectedTextColor = TextSecondary,
+                                indicatorColor = IceSky
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    ) { paddingValues ->
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(AppBackground)
+                .padding(paddingValues)
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp)
+        ) {
+            // Navy Hero Banner Card
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = RoyalNavy
+            ) {
+                Column(
+                    modifier = Modifier
+                        .background(HeroNavyGradient)
+                        .padding(20.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            color = PureWhite.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(
+                                text = "LearnHub",
+                                color = IceSky,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
+
+                        Surface(
+                            color = IceSky,
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(
+                                text = userRole,
+                                color = NavyAbyss,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Text(
+                        text = "My Dashboard",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = PureWhite
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "${sampleCourses.size} Subjects • Ready to learn",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = IceSky
+                    )
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            color = PureWhite,
+                            onClick = onOpenProfile
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 11.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "My Profile",
+                                    color = RoyalNavy,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        Surface(
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            color = PureWhite.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, IceSky.copy(alpha = 0.45f)),
+                            onClick = onLogout
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 11.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Logout",
+                                    color = PureWhite,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Quick Actions
+            OutlinedButton(
+                onClick = onOpenNotifications,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, OutlineBorder),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = PureWhite,
+                    contentColor = NavyAbyss
+                )
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Text("Notifications", fontWeight = FontWeight.SemiBold)
+
+                    if (unreadAnnouncementCount > 0) {
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        Surface(
+                            color = IceSky,
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(
+                                text = "($unreadAnnouncementCount unread)",
+                                color = RoyalNavy,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            OutlinedButton(
+                onClick = onCreateAnnouncement,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, SteelBlue.copy(alpha = 0.55f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = SurfaceTint,
+                    contentColor = RoyalNavy
+                )
+            ) {
+                Text("Create Announcement", fontWeight = FontWeight.SemiBold)
+            }
+
+            if (userRole == "Admin") {
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Button(
+                    onClick = onOpenUserManagement,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RoyalNavy,
+                        contentColor = PureWhite
+                    )
+                ) {
+                    Text("Manage Users", fontWeight = FontWeight.Bold)
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Button(
+                    onClick = onOpenCourseManagement,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RoyalNavy,
+                        contentColor = PureWhite
+                    )
+                ) {
+                    Text("Manage Courses", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Search bar
+            LearnHubSearchBar(
+                value = searchText,
+                onValueChange = { searchText = it },
+                placeholder = "Search courses..."
+            )
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // My Progress section
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "MY PROGRESS",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = TextSecondary,
+                    letterSpacing = 0.8.sp
+                )
+
+                Surface(
+                    color = IceSky.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(
+                        text = "${filteredCourses.size} Courses",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = RoyalNavy,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (filteredCourses.isEmpty()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = PureWhite,
+                    border = BorderStroke(1.dp, OutlineBorder)
+                ) {
+                    Text(
+                        text = "No matching courses found.",
+                        color = TextSecondary,
+                        modifier = Modifier.padding(18.dp)
+                    )
+                }
+            } else {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(
+                        items = filteredCourses,
+                        key = { it.title },
+                        contentType = { "dashboard_course" }
+                    ) { course ->
+                        Surface(
+                            modifier = Modifier.width(176.dp),
+                            shape = RoundedCornerShape(18.dp),
+                            color = PureWhite,
+                            border = BorderStroke(1.dp, OutlineBorder),
+                            onClick = onBrowseCourses
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                SubjectImagePlaceholder(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(84.dp),
+                                    backgroundColor = SurfaceTint,
+                                    iconTint = SteelBlue
+                                )
+
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                Text(
+                                    text = course.category.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SteelBlue,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+
+                                Spacer(modifier = Modifier.height(4.dp))
+
+                                Text(
+                                    text = course.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NavyAbyss,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+
+                                Spacer(modifier = Modifier.height(4.dp))
+
+                                Text(
+                                    text = course.instructor,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+
+                                Spacer(modifier = Modifier.height(12.dp))
+
+                                LinearProgressIndicator(
+                                    progress = { course.progress },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(50)),
+                                    color = RoyalNavy,
+                                    trackColor = IceSky
+                                )
+
+                                Spacer(modifier = Modifier.height(6.dp))
+
+                                Text(
+                                    text = "${(course.progress * 100).toInt()}% completed",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(26.dp))
+
+            // Recommended courses
+            Text(
+                text = "RECOMMENDED FOR YOU",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = TextSecondary,
+                letterSpacing = 0.8.sp
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = SurfaceTint,
+                border = BorderStroke(1.dp, IceSky)
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp)
+                ) {
+                    Text(
+                        text = "Explore New Skills",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = NavyAbyss
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Text(
+                        text = "Discover new courses and expand your knowledge.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary
+                    )
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Button(
+                        onClick = onBrowseCourses,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RoyalNavy,
+                            contentColor = PureWhite
+                        )
+                    ) {
+                        Text("BROWSE COURSES", fontWeight = FontWeight.Bold)
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    TextButton(
+                        onClick = onMyLearning,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Text(
+                            text = "Go to My Learning →",
+                            color = SteelBlue,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+    }
+}
+
+
+@Composable
+fun LearnHubApp(
+    initialScreen: String = "login",
+    initialUserEmail: String = "",
+    requestNotificationPermission: Boolean = true
+) {
+
+    var currentScreen by remember {
+        mutableStateOf(initialScreen)
+    }
+
+    var currentUserEmail by remember {
+        mutableStateOf(initialUserEmail)
+    }
+
+    var selectedCourse by remember {
+        mutableStateOf<Course?>(null)
+    }
+
+    var selectedLesson by remember {
+        mutableStateOf<Lesson?>(null)
+    }
+
+    var quizResult by remember {
+        mutableStateOf<QuizResult?>(null)
+    }
+
+    // Connect to the Room database
+    val context = LocalContext.current
+
+    val notificationPermissionLauncher =
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission()
+        ) { isGranted ->
+
+            if (isGranted) {
+                // Notification permission granted.
+            } else {
+                // Notification permission denied.
+            }
+        }
+
+    val database = remember(context) {
+        LearnHubDatabase.getDatabase(context)
+    }
+
+    val courseDao = database.courseDao()
+    val lessonProgressDao = database.lessonProgressDao()
+    val quizResultDao = database.quizResultDao()
+    val enrollmentDao = database.enrollmentDao()
+    val userDao = database.userDao()
+    val announcementDao = database.announcementDao()
+
+    val selectedCourseTitle = selectedCourse?.title ?: ""
+
+    val userProfileFlow = remember(userDao, currentUserEmail) {
+        if (currentUserEmail.isBlank()) {
+            flowOf(null)
+        } else {
+            userDao.getUserByEmail(currentUserEmail)
+        }
+    }
+
+    val allUsersFlow = remember(userDao) {
+        userDao.getAllUsers()
+    }
+
+    val announcementsFlow = remember(announcementDao) {
+        announcementDao.getAllAnnouncements()
+    }
+
+    val enrolledEntitiesFlow = remember(courseDao) {
+        courseDao.getAllCourses()
+    }
+
+    val allCoursesForManagementFlow = remember(courseDao) {
+        courseDao.getAllCoursesForManagement()
+    }
+
+    val userEnrollmentsFlow = remember(enrollmentDao, currentUserEmail) {
+        if (currentUserEmail.isBlank()) {
+            flowOf(emptyList())
+        } else {
+            enrollmentDao.getEnrollmentsForUser(currentUserEmail)
+        }
+    }
+
+    val quizHistoryFlow = remember(quizResultDao, selectedCourseTitle, currentUserEmail) {
+        if (selectedCourseTitle.isBlank() || currentUserEmail.isBlank()) {
+            flowOf(emptyList())
+        } else {
+            quizResultDao.getResultsForCourse(selectedCourseTitle, currentUserEmail)
+        }
+    }
+
+    val completedLessonIdsFlow = remember(lessonProgressDao, selectedCourseTitle) {
+        if (selectedCourseTitle.isBlank()) {
+            flowOf(emptyList())
+        } else {
+            lessonProgressDao.getCompletedLessonIds(selectedCourseTitle)
+        }
+    }
+
+    val userProfile by userProfileFlow
+        .collectAsStateWithLifecycle(initialValue = null)
+
+    val allUsers by allUsersFlow
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val announcements by announcementsFlow
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val unreadAnnouncementCount = remember(announcements) {
+        announcements.count { !it.isRead }
+    }
+
+    val scope = rememberCoroutineScope()
+
+    // Retrieve enrolled courses from the database
+    val enrolledEntities by enrolledEntitiesFlow
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val allCoursesForManagement by allCoursesForManagementFlow
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val enrolledCourses = remember(enrolledEntities) {
+        enrolledEntities.map { entity ->
+            Course(
+                title = entity.title,
+                instructor = entity.instructor,
+                description = entity.description,
+                duration = entity.duration,
+                category = entity.category,
+                progress = entity.progress
+            )
+        }
+    }
+
+    val enrolledTitles = remember(enrolledCourses) {
+        enrolledCourses.map { it.title }.toSet()
+    }
+
+    // Retrieve enrollments belonging to the logged-in user
+    val userEnrollments by userEnrollmentsFlow
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    // Extract course titles from the user's enrollments
+    val enrolledCourseTitles = remember(userEnrollments) {
+        userEnrollments.map { it.courseTitle }.toSet()
+    }
+
+    // Build the My Learning list using the user's enrollments
+    val myLearningCourses = remember(userEnrollments, enrolledEntities) {
+        userEnrollments.mapNotNull { enrollment ->
+
+            val courseEntity = enrolledEntities.firstOrNull {
+                it.title == enrollment.courseTitle
+            }
+
+            courseEntity?.let {
+                Course(
+                    title = it.title,
+                    instructor = it.instructor,
+                    description = it.description,
+                    duration = it.duration,
+                    category = it.category,
+                    progress = enrollment.progress
+                )
+            } ?: sampleCourses.firstOrNull {
+                it.title == enrollment.courseTitle
+            }?.copy(progress = enrollment.progress)
+        }
+    }
+
+    // Retrieve completed lessons for the selected course
+    val quizHistory by quizHistoryFlow
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val completedLessonIds by completedLessonIdsFlow
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val completedLessons = remember(completedLessonIds) {
+        completedLessonIds.toSet()
+    }
+
+    LaunchedEffect(Unit) {
+        if (requestNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val permissionStatus = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            )
+
+            if (permissionStatus != PackageManager.PERMISSION_GRANTED) {
+                notificationPermissionLauncher.launch(
+                    Manifest.permission.POST_NOTIFICATIONS
+                )
+            }
+        }
+
+        // Register Android notification channel
+        NotificationHelper.createNotificationChannel(context)
+
+        val samplesInitialized = withContext(Dispatchers.IO) {
+            val preferences = context.getSharedPreferences(
+                "learnhub_preferences",
+                Context.MODE_PRIVATE
+            )
+            preferences.getBoolean(
+                "sample_announcements_initialized",
+                false
+            )
+        }
+
+        if (!samplesInitialized) {
+
+            announcementDao.insertAnnouncement(
+                AnnouncementEntity(
+                    title = "Welcome to LearnHub",
+                    message = "Welcome! Start exploring courses and improve your programming skills."
+                )
+            )
+
+            announcementDao.insertAnnouncement(
+                AnnouncementEntity(
+                    title = "New Android Lesson Available",
+                    message = "A new Android development lesson is now available.",
+                    courseTitle = "Android Development"
+                )
+            )
+
+            announcementDao.insertAnnouncement(
+                AnnouncementEntity(
+                    title = "Quiz Reminder",
+                    message = "Test your knowledge by completing the Android development quiz.",
+                    courseTitle = "Android Development"
+                )
+            )
+
+            withContext(Dispatchers.IO) {
+                context.getSharedPreferences(
+                    "learnhub_preferences",
+                    Context.MODE_PRIVATE
+                ).edit()
+                    .putBoolean(
+                        "sample_announcements_initialized",
+                        true
+                    )
+                    .apply()
+            }
+        }
+    }
+
+    when (currentScreen) {
+
+        "login" -> {
+            LoginScreen(
+                onLogin = { email ->
+
+                    scope.launch {
+                        val normalizedEmail = email.trim().lowercase()
+
+                        // Look up the profile for this email
+                        val existingUser = userDao.getUserByEmailOnce(normalizedEmail)
+
+                        if (existingUser == null) {
+                            val existingUsers = userDao.getAllUsers().first()
+                            val assignedRole = if (existingUsers.isEmpty()) {
+                                "Admin"
+                            } else {
+                                "Student"
+                            }
+
+                            // Create a basic profile if none exists for this email
+                            userDao.insertUser(
+                                UserEntity(
+                                    name = normalizedEmail.substringBefore("@"),
+                                    email = normalizedEmail,
+                                    role = assignedRole
+                                )
+                            )
+                        }
+
+                        currentUserEmail = normalizedEmail
+
+                        // Open the dashboard
+                        currentScreen = "dashboard"
+                    }
+                },
+                onRegister = {
+                    currentScreen = "register"
+                }
+            )
+        }
+
+        "register" -> {
+            RegisterScreen(
+                onRegister = { name, email ->
+
+                    scope.launch {
+                        val normalizedEmail = email.trim().lowercase()
+
+                        // Check whether a profile already exists for this email
+                        val existingUser = userDao.getUserByEmailOnce(normalizedEmail)
+                        val existingUsers = userDao.getAllUsers().first()
+
+                        val assignedRole = existingUser?.role ?: if (existingUsers.isEmpty()) {
+                            "Admin"
+                        } else {
+                            "Student"
+                        }
+
+                        // Save or update this user's profile
+                        userDao.insertUser(
+                            UserEntity(
+                                id = existingUser?.id ?: 0,
+                                name = name.trim(),
+                                email = normalizedEmail,
+                                phone = existingUser?.phone ?: "",
+                                bio = existingUser?.bio ?: "",
+                                role = assignedRole
+                            )
+                        )
+
+                        currentUserEmail = normalizedEmail
+
+                        // Open the dashboard
+                        currentScreen = "dashboard"
+                    }
+                },
+                onLogin = {
+                    currentScreen = "login"
+                }
+            )
+        }
+
+        "dashboard" -> {
+            DashboardScreen(
+                onBrowseCourses = {
+                    currentScreen = "catalogue"
+                },
+                onMyLearning = {
+                    currentScreen = "learning"
+                },
+                onOpenProfile = {
+                    currentScreen = "profile"
+                },
+                onOpenNotifications = {
+                    currentScreen = "notifications"
+                },
+                onCreateAnnouncement = {
+                    currentScreen = "createAnnouncement"
+                },
+                unreadAnnouncementCount = unreadAnnouncementCount,
+                userRole = userProfile?.role ?: "Student",
+                onOpenUserManagement = {
+                    currentScreen = "userManagement"
+                },
+                onOpenCourseManagement = {
+                    currentScreen = "courseManagement"
+                },
+                onLogout = {
+                    currentUserEmail = ""
+                    selectedCourse = null
+                    selectedLesson = null
+                    quizResult = null
+                    currentScreen = "login"
+                }
+            )
+        }
+
+        "catalogue" -> {
+            CourseCatalogueScreen(
+                enrolledTitles = enrolledTitles,
+                onCourseSelected = { course ->
+                    selectedCourse = course
+                    currentScreen = "details"
+                },
+                onBack = {
+                    currentScreen = "dashboard"
+                }
+            )
+        }
+
+        "details" -> {
+            selectedCourse?.let { course ->
+
+                CourseDetailsScreen(
+                    course = course,
+
+                    isEnrolled = enrolledCourseTitles.contains(course.title),
+
+                    onEnroll = {
+                        scope.launch {
+
+                            enrollmentDao.insertEnrollment(
+                                EnrollmentEntity(
+                                    userEmail = currentUserEmail,
+                                    courseTitle = course.title
+                                )
+                            )
+
+                            currentScreen = "learning"
+                        }
+                    },
+
+                    onStartLearning = {
+                        currentScreen = "lessons"
+                    },
+
+                    onBack = {
+                        currentScreen = "catalogue"
+                    }
+                )
+            }
+        }
+
+        "learning" -> {
+            MyLearningScreen(
+                enrolledCourses = myLearningCourses,
+
+                onCourseSelected = { course ->
+                    selectedCourse = course
+                    currentScreen = "details"
+                },
+
+                onBack = {
+                    currentScreen = "dashboard"
+                }
+            )
+        }
+
+        "lessons" -> {
+            LessonCatalogueScreen(
+                chapters = androidChapters,
+
+                completedLessons = completedLessons,
+
+                onLessonSelected = { lesson ->
+                    selectedLesson = lesson
+                    currentScreen = "video"
+                },
+
+                onOpenQuiz = {
+                    currentScreen = "quiz"
+                },
+
+                onOpenQuizHistory = {
+                    currentScreen = "quizHistory"
+                },
+
+                onBack = {
+                    currentScreen = "details"
+                }
+            )
+        }
+
+        "video" -> {
+            selectedLesson?.let { lesson ->
+
+                VideoLessonScreen(
+                    lesson = lesson,
+
+                    onMarkCompleted = {
+
+                        selectedCourse?.let { course ->
+
+                            scope.launch {
+
+                                // Step 1: Save the completed lesson
+                                lessonProgressDao.markLessonCompleted(
+                                    LessonProgressEntity(
+                                        courseTitle = course.title,
+                                        lessonId = lesson.id,
+                                        lessonTitle = lesson.title,
+                                        completed = true
+                                    )
+                                )
+
+                                // Step 2: Calculate total lessons
+                                val totalLessons = androidChapters.sumOf {
+                                    it.lessons.size
+                                }
+
+                                // Step 3: Include the lesson just completed
+                                val updatedCompletedLessons =
+                                    completedLessons + lesson.id
+
+                                // Step 4: Calculate progress as a value between 0 and 1
+                                val newProgress = if (totalLessons > 0) {
+                                    updatedCompletedLessons.size.toFloat() /
+                                            totalLessons
+                                } else {
+                                    0f
+                                }
+
+                                // Step 5: Save the new progress in the enrollments table
+                                enrollmentDao.updateEnrollmentProgress(
+                                    userEmail = currentUserEmail,
+                                    courseTitle = course.title,
+                                    newProgress = newProgress
+                                )
+
+                                // Step 6: Return to the lesson catalogue
+                                currentScreen = "lessons"
+                            }
+                        }
+                    },
+
+                    onBack = {
+                        currentScreen = "lessons"
+                    }
+                )
+            }
+        }
+
+        "quiz" -> {
+            QuizScreen(
+                questions = androidQuizQuestions,
+
+                onSubmit = { answers ->
+
+                    // Calculate the quiz result
+                    val calculatedResult = calculateQuizResult(
+                        questions = androidQuizQuestions,
+                        selectedAnswers = answers
+                    )
+
+                    // Display the result
+                    quizResult = calculatedResult
+
+                    // Save the result in Room database
+                    selectedCourse?.let { course ->
+
+                        scope.launch {
+
+                            quizResultDao.insertQuizResult(
+                                QuizResultEntity(
+                                    courseTitle = course.title,
+                                    userEmail = currentUserEmail,
+                                    totalQuestions = calculatedResult.totalQuestions,
+                                    correctAnswers = calculatedResult.correctAnswers,
+                                    incorrectAnswers = calculatedResult.incorrectAnswers,
+                                    unanswered = calculatedResult.unanswered,
+                                    percentage = calculatedResult.percentage
+                                )
+                            )
+                        }
+                    }
+
+                    // Navigate to the result screen
+                    currentScreen = "quizResult"
+                },
+
+                onBack = {
+                    currentScreen = "lessons"
+                }
+            )
+        }
+
+        "quizResult" -> {
+            quizResult?.let { result ->
+
+                QuizResultScreen(
+                    result = result,
+
+                    onRetry = {
+                        quizResult = null
+                        currentScreen = "quiz"
+                    },
+
+                    onHome = {
+                        quizResult = null
+                        currentScreen = "dashboard"
+                    }
+                )
+            }
+        }
+
+        "quizHistory" -> {
+            QuizHistoryScreen(
+                results = quizHistory,
+                onBack = {
+                    currentScreen = "lessons"
+                }
+            )
+        }
+
+        "profile" -> {
+            ProfileScreen(
+                user = userProfile,
+                onSave = { name, phone, bio ->
+
+                    userProfile?.let { user ->
+
+                        scope.launch {
+                            userDao.updateUser(
+                                userId = user.id,
+                                name = name,
+                                phone = phone,
+                                bio = bio,
+                                role = user.role
+                            )
+                        }
+                    }
+                },
+                onBack = {
+                    currentScreen = "dashboard"
+                }
+            )
+        }
+
+        "notifications" -> {
+            NotificationsScreen(
+                announcements = announcements,
+                onMarkAsRead = { announcementId ->
+
+                    scope.launch {
+                        announcementDao.markAsRead(announcementId)
+                    }
+                },
+                onMarkAllAsRead = {
+
+                    scope.launch {
+                        announcementDao.markAllAsRead()
+                    }
+                },
+                onDelete = { announcementId ->
+
+                    scope.launch {
+                        announcementDao.deleteAnnouncement(announcementId)
+                    }
+                },
+                onBack = {
+                    currentScreen = "dashboard"
+                }
+            )
+        }
+
+        "createAnnouncement" -> {
+            AnnouncementScreen(
+                onPublish = { title, message, courseTitle ->
+
+                    scope.launch {
+
+                        announcementDao.insertAnnouncement(
+                            AnnouncementEntity(
+                                title = title,
+                                message = message,
+                                courseTitle = courseTitle
+                            )
+                        )
+
+                        NotificationHelper.showNotification(
+                            context = context,
+                            title = title,
+                            message = message,
+                            notificationId = System.currentTimeMillis().toInt()
+                        )
+
+                        currentScreen = "notifications"
+                    }
+                },
+                onBack = {
+                    currentScreen = "dashboard"
+                }
+            )
+        }
+
+        "userManagement" -> {
+
+            if (userProfile?.role == "Admin") {
+
+                UserManagementScreen(
+                    users = allUsers,
+                    onUpdateRole = { userId, newRole ->
+                        scope.launch {
+                            userDao.updateUserRole(
+                                userId = userId,
+                                newRole = newRole
+                            )
+                        }
+                    },
+                    onBack = {
+                        currentScreen = "dashboard"
+                    }
+                )
+
+            } else {
+                LaunchedEffect(Unit) {
+                    currentScreen = "dashboard"
+                }
+            }
+        }
+
+        "courseManagement" -> {
+            if (userProfile?.role == "Admin") {
+                CourseManagementScreen(
+                    courses = allCoursesForManagement,
+
+                    onAddCourse = { title, instructor, description, duration, category ->
+                        scope.launch {
+                            courseDao.insertCourse(
+                                CourseEntity(
+                                    title = title,
+                                    instructor = instructor,
+                                    description = description,
+                                    duration = duration,
+                                    category = category
+                                )
+                            )
+                        }
+                    },
+
+                    onUpdateCourse = { oldTitle, instructor, description, duration, category ->
+                        scope.launch {
+                            courseDao.updateCourseDetails(
+                                oldTitle = oldTitle,
+                                instructor = instructor,
+                                description = description,
+                                duration = duration,
+                                category = category
+                            )
+                        }
+                    },
+
+                    onDeleteCourse = { course ->
+                        scope.launch {
+                            courseDao.deleteCourseAndRelatedData(
+                                courseTitle = course.title
+                            )
+                        }
+                    },
+
+                    onBack = {
+                        currentScreen = "dashboard"
+                    }
+                )
+            } else {
+                LaunchedEffect(Unit) {
+                    currentScreen = "dashboard"
+                }
+            }
+        }
+    }
+}
+
+
+
+
+@Composable
+fun LoginScreen(
+    onLogin: (String) -> Unit,
+    onRegister: () -> Unit
+) {
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SoftSkyGradient)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        // Midnight-to-Steel Hero Card
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(26.dp),
+            color = RoyalNavy
+        ) {
+            Column(
+                modifier = Modifier
+                    .background(HeroNavyGradient)
+                    .padding(horizontal = 24.dp, vertical = 26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "WELCOME TO THE",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = IceSky,
+                    letterSpacing = 1.4.sp
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "LEARNHUB APP",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = PureWhite
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                GraduationCapIllustration(
+                    color = IceSky,
+                    accentColor = MistBlue
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
+
+        // Crisp Form Card
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = PureWhite,
+            border = BorderStroke(1.dp, OutlineBorder)
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "LOGIN",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = NavyAbyss,
+                    letterSpacing = 1.sp
+                )
+
+                Spacer(modifier = Modifier.height(20.dp))
+
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = { email = it },
+                    label = { Text("Email ID") },
+                    leadingIcon = { EmailIcon(tint = SteelBlue) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = learnHubTextFieldColors(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Email
+                    )
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Password") },
+                    leadingIcon = { LockIcon(tint = SteelBlue) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = learnHubTextFieldColors(),
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false
+                    )
+                )
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+                Button(
+                    onClick = {
+                        onLogin(email)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
+                    enabled = email.isNotBlank() && password.isNotBlank(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RoyalNavy,
+                        contentColor = PureWhite,
+                        disabledContainerColor = MistBlue.copy(alpha = 0.45f),
+                        disabledContentColor = PureWhite.copy(alpha = 0.85f)
+                    )
+                ) {
+                    Text("LOGIN", fontWeight = FontWeight.Bold)
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                TextButton(onClick = onRegister) {
+                    Text(
+                        text = "Don't have an account? Click to register",
+                        color = SteelBlue,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+fun RegisterScreen(
+    onRegister: (String, String) -> Unit,
+    onLogin: () -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SoftSkyGradient)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(26.dp),
+            color = RoyalNavy
+        ) {
+            Column(
+                modifier = Modifier
+                    .background(HeroNavyGradient)
+                    .padding(horizontal = 24.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                GraduationCapIllustration(
+                    modifier = Modifier.size(86.dp),
+                    color = IceSky,
+                    accentColor = MistBlue
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Text(
+                    text = "Create Account",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = PureWhite
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Text(
+                    text = "Join LearnHub and start learning today",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = IceSky
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = PureWhite,
+            border = BorderStroke(1.dp, OutlineBorder)
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Full Name") },
+                    leadingIcon = { PersonIcon(tint = SteelBlue) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = learnHubTextFieldColors()
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = { email = it },
+                    label = { Text("Email Address") },
+                    leadingIcon = { EmailIcon(tint = SteelBlue) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = learnHubTextFieldColors(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Email
+                    )
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Password") },
+                    leadingIcon = { LockIcon(tint = SteelBlue) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = learnHubTextFieldColors(),
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false
+                    )
+                )
+
+                Spacer(modifier = Modifier.height(22.dp))
+
+                Button(
+                    onClick = {
+                        onRegister(name, email)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
+                    enabled = name.isNotBlank() && email.isNotBlank() && password.isNotBlank(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RoyalNavy,
+                        contentColor = PureWhite,
+                        disabledContainerColor = MistBlue.copy(alpha = 0.45f),
+                        disabledContentColor = PureWhite.copy(alpha = 0.85f)
+                    )
+                ) {
+                    Text("CREATE ACCOUNT", fontWeight = FontWeight.Bold)
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                TextButton(onClick = onLogin) {
+                    Text(
+                        text = "Already have an account? Login",
+                        color = SteelBlue,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+fun CourseCatalogueScreen(
+    onCourseSelected: (Course) -> Unit,
+    onBack: () -> Unit,
+    enrolledTitles: Set<String> = emptySet()
+) {
+    var searchText by remember {
+        mutableStateOf("")
+    }
+
+    val filteredCourses = remember(searchText) {
+        sampleCourses.filter {
+            it.title.contains(searchText, ignoreCase = true) ||
+                    it.category.contains(searchText, ignoreCase = true)
+        }
+    }
+
+    val courseRows = remember(filteredCourses) {
+        filteredCourses.chunked(2)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AppBackground)
+            .statusBarsPadding()
+            .padding(20.dp)
+    ) {
+        LearnHubTopBar(
+            title = "Choose your subjects",
+            subtitle = "Explore courses and tap to view details",
+            onBack = onBack
+        )
+
+        LearnHubSearchBar(
+            value = searchText,
+            onValueChange = { searchText = it },
+            placeholder = "Search the subject..."
+        )
+
+        Spacer(modifier = Modifier.height(18.dp))
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+        ) {
+            if (filteredCourses.isEmpty()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = PureWhite,
+                    border = BorderStroke(1.dp, OutlineBorder)
+                ) {
+                    Text(
+                        text = "No courses found.",
+                        color = TextSecondary,
+                        modifier = Modifier.padding(20.dp)
+                    )
+                }
+            } else {
+                courseRows.forEach { rowCourses ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        rowCourses.forEach { course ->
+                            val isEnrolled = course.title in enrolledTitles
+                            Box(modifier = Modifier.weight(1f)) {
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 8.dp),
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = if (isEnrolled) SurfaceTint else PureWhite,
+                                    border = BorderStroke(
+                                        width = if (isEnrolled) 1.75.dp else 1.dp,
+                                        color = if (isEnrolled) RoyalNavy else OutlineBorder
+                                    ),
+                                    onClick = { onCourseSelected(course) }
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        SubjectImagePlaceholder(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(68.dp),
+                                            backgroundColor = if (isEnrolled) IceSky.copy(alpha = 0.65f) else CardSlateLight,
+                                            iconTint = if (isEnrolled) RoyalNavy else SteelBlue
+                                        )
+
+                                        Spacer(modifier = Modifier.height(10.dp))
+
+                                        Text(
+                                            text = course.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = NavyAbyss,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+
+                                        Spacer(modifier = Modifier.height(4.dp))
+
+                                        Text(
+                                            text = "${course.duration} • ${course.instructor}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
+                                if (isEnrolled) {
+                                    CheckBadge(
+                                        modifier = Modifier.align(Alignment.TopCenter)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (rowCourses.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Button(
+            onClick = onBack,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = RoyalNavy,
+                contentColor = PureWhite
+            )
+        ) {
+            Text("BACK TO DASHBOARD", fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+
+@Composable
+fun CourseDetailsScreen(
+    course: Course,
+    isEnrolled: Boolean,
+    onEnroll: () -> Unit,
+    onStartLearning: () -> Unit,
+    onBack: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AppBackground)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp)
+    ) {
+        LearnHubTopBar(
+            title = course.title,
+            subtitle = "${course.category} • ${course.duration}",
+            onBack = onBack
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            color = RoyalNavy
+        ) {
+            Box(
+                modifier = Modifier
+                    .background(HeroNavyGradient)
+                    .padding(18.dp)
+            ) {
+                SubjectImagePlaceholder(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(144.dp),
+                    backgroundColor = PureWhite.copy(alpha = 0.14f),
+                    iconTint = IceSky
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = PureWhite,
+            border = BorderStroke(1.dp, OutlineBorder)
+        ) {
+            Column(modifier = Modifier.padding(18.dp)) {
+                Text(
+                    text = "COURSE INFORMATION",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = SteelBlue
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Instructor: ${course.instructor}",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = NavyAbyss,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Duration: ${course.duration}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = PureWhite,
+            border = BorderStroke(1.dp, OutlineBorder)
+        ) {
+            Column(modifier = Modifier.padding(18.dp)) {
+                Text(
+                    text = "ABOUT THIS COURSE",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = SteelBlue
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = course.description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = NavyAbyss
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(28.dp))
+
+        Button(
+            onClick = {
+                if (isEnrolled) {
+                    onStartLearning()
+                } else {
+                    onEnroll()
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = RoyalNavy,
+                contentColor = PureWhite
+            )
+        ) {
+            Text(
+                text = if (isEnrolled) "START LEARNING" else "ENROLL NOW",
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+
+@Composable
+fun MyLearningScreen(
+    enrolledCourses: List<Course>,
+    onCourseSelected: (Course) -> Unit,
+    onBack: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AppBackground)
+            .statusBarsPadding()
+            .padding(20.dp)
+    ) {
+        LearnHubTopBar(
+            title = "My Learning",
+            subtitle = "${enrolledCourses.size} enrolled courses",
+            onBack = onBack
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        if (enrolledCourses.isEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = SurfaceTint,
+                border = BorderStroke(1.dp, IceSky)
+            ) {
+                Column(modifier = Modifier.padding(24.dp)) {
+                    Text(
+                        text = "You haven't enrolled in any courses yet.",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = NavyAbyss
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Browse the course catalogue to enroll and track your progress.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
+                enrolledCourses.forEach { course ->
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 14.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        color = PureWhite,
+                        border = BorderStroke(1.dp, OutlineBorder),
+                        onClick = { onCourseSelected(course) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SubjectImagePlaceholder(
+                                modifier = Modifier.size(64.dp),
+                                backgroundColor = IceSky.copy(alpha = 0.6f),
+                                iconTint = RoyalNavy
+                            )
+
+                            Spacer(modifier = Modifier.width(14.dp))
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = course.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NavyAbyss
+                                )
+
+                                Spacer(modifier = Modifier.height(4.dp))
+
+                                Text(
+                                    text = "Instructor: ${course.instructor}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                LinearProgressIndicator(
+                                    progress = { course.progress },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(50)),
+                                    color = RoyalNavy,
+                                    trackColor = IceSky
+                                )
+
+                                Spacer(modifier = Modifier.height(6.dp))
+
+                                Text(
+                                    text = "${(course.progress * 100).toInt()}% Completed",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SteelBlue,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+fun LessonCatalogueScreen(
+    chapters: List<Chapter>,
+    completedLessons: Set<Int>,
+    onLessonSelected: (Lesson) -> Unit,
+    onOpenQuiz: () -> Unit,
+    onOpenQuizHistory: () -> Unit,
+    onBack: () -> Unit
+) {
+    val totalLessons = chapters.sumOf { it.lessons.size }
+    val progress = if (totalLessons > 0) {
+        completedLessons.size.toFloat() / totalLessons
+    } else {
+        0f
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AppBackground)
+            .statusBarsPadding()
+            .padding(20.dp)
+    ) {
+        LearnHubTopBar(
+            title = "Course Lessons",
+            subtitle = "$totalLessons Lessons • ${(progress * 100).toInt()}% Completed",
+            onBack = onBack
+        )
+
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(7.dp)
+                .clip(RoundedCornerShape(50)),
+            color = RoyalNavy,
+            trackColor = IceSky
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Button(
+                onClick = onOpenQuiz,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = RoyalNavy,
+                    contentColor = PureWhite
+                )
+            ) {
+                Text("Take Quiz", fontWeight = FontWeight.SemiBold)
+            }
+
+            OutlinedButton(
+                onClick = onOpenQuizHistory,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, SteelBlue),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = PureWhite,
+                    contentColor = RoyalNavy
+                )
+            ) {
+                Text("Quiz History", fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
+
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState())
+        ) {
+            chapters.forEach { chapter ->
+                Text(
+                    text = chapter.title.uppercase(),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = SteelBlue,
+                    letterSpacing = 0.6.sp
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                chapter.lessons.forEach { lesson ->
+                    val isCompleted = completedLessons.contains(lesson.id)
+
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isCompleted) SurfaceTint else PureWhite,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (isCompleted) SteelBlue else OutlineBorder
+                        ),
+                        onClick = { onLessonSelected(lesson) }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PlayCircleIcon(
+                                containerColor = if (isCompleted) SuccessGreen else RoyalNavy,
+                                size = 42.dp
+                            )
+
+                            Spacer(modifier = Modifier.width(12.dp))
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = lesson.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = NavyAbyss
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "${lesson.duration} • ${if (isCompleted) "Completed" else "Not completed"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isCompleted) SuccessGreen else TextSecondary
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            Surface(
+                                color = if (isCompleted) IceSky else SurfaceTint,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, OutlineBorder)
+                            ) {
+                                Text(
+                                    text = "Open",
+                                    color = RoyalNavy,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+        }
+    }
+}
+
+
+@Composable
+fun VideoLessonScreen(
+    lesson: Lesson,
+    onMarkCompleted: () -> Unit,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+
+    val player = remember(lesson.videoUrl) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(
+                MediaItem.fromUri(lesson.videoUrl)
+            )
+            prepare()
+            playWhenReady = false
+        }
+    }
+
+    DisposableEffect(player) {
+        onDispose {
+            player.release()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AppBackground)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp)
+    ) {
+        LearnHubTopBar(
+            title = lesson.title,
+            subtitle = "Duration: ${lesson.duration}",
+            onBack = onBack
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = NavyAbyss,
+            border = BorderStroke(1.dp, RoyalNavy)
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        this.player = player
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        )
+                    }
+                },
+                update = { view ->
+                    if (view.player !== player) {
+                        view.player = player
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(230.dp)
+                    .clip(RoundedCornerShape(18.dp))
+            )
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = SurfaceTint,
+            border = BorderStroke(1.dp, IceSky)
+        ) {
+            Column(modifier = Modifier.padding(18.dp)) {
+                Text(
+                    text = "LESSON NOTES",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = RoyalNavy
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Watch this lesson carefully and complete the learning activities.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = NavyAbyss
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+
+        Button(
+            onClick = {
+                onMarkCompleted()
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = RoyalNavy,
+                contentColor = PureWhite
+            )
+        ) {
+            Text("MARK LESSON AS COMPLETED", fontWeight = FontWeight.Bold)
+        }
+    }
+}

@@ -1,0 +1,235 @@
+package com.example.learnhub
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.learnhub.data.UserEntity
+import com.example.learnhub.ui.theme.*
+
+@Composable
+fun ProfileScreen(
+    user: UserEntity?,
+    onSave: (String, String, String) -> Unit,
+    onBack: () -> Unit
+) {
+    var name by remember(user?.id) {
+        mutableStateOf(user?.name ?: "")
+    }
+
+    var phone by remember(user?.id) {
+        mutableStateOf(user?.phone ?: "")
+    }
+
+    var bio by remember(user?.id) {
+        mutableStateOf(user?.bio ?: "")
+    }
+
+    var savedFeedback by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AppBackground)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp)
+    ) {
+        LearnHubTopBar(
+            title = "My Profile",
+            subtitle = "Manage your personal information",
+            onBack = onBack
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        if (user == null) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = SurfaceTint,
+                border = BorderStroke(1.dp, OutlineBorder)
+            ) {
+                Text(
+                    text = "No user profile found.",
+                    modifier = Modifier.padding(20.dp),
+                    color = NavyAbyss
+                )
+            }
+        } else {
+            // Gradient Navy Profile Hero Card
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                color = RoyalNavy
+            ) {
+                Row(
+                    modifier = Modifier
+                        .background(HeroNavyGradient)
+                        .padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(58.dp)
+                            .clip(CircleShape)
+                            .background(IceSky),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = name.firstOrNull()?.uppercase() ?: "S",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = NavyAbyss
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(14.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = name.ifBlank { "Student" },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = PureWhite
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = user.email,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = IceSky
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            color = PureWhite.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(
+                                text = "Role: ${user.role}",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = IceSky,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = PureWhite,
+                border = BorderStroke(1.dp, OutlineBorder)
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = {
+                            name = it
+                            savedFeedback = false
+                        },
+                        label = { Text("Full Name") },
+                        leadingIcon = { PersonIcon(tint = SteelBlue) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = learnHubTextFieldColors()
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    OutlinedTextField(
+                        value = user.email,
+                        onValueChange = {},
+                        label = { Text("Email Address") },
+                        leadingIcon = { EmailIcon(tint = MistBlue) },
+                        modifier = Modifier.fillMaxWidth(),
+                        readOnly = true,
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = learnHubTextFieldColors()
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    OutlinedTextField(
+                        value = phone,
+                        onValueChange = {
+                            phone = it
+                            savedFeedback = false
+                        },
+                        label = { Text("Phone Number") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = learnHubTextFieldColors()
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    OutlinedTextField(
+                        value = bio,
+                        onValueChange = {
+                            bio = it
+                            savedFeedback = false
+                        },
+                        label = { Text("About Me") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 3,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = learnHubTextFieldColors()
+                    )
+                }
+            }
+
+            if (savedFeedback) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = SuccessGreen.copy(alpha = 0.12f)
+                ) {
+                    Text(
+                        text = "Profile changes saved!",
+                        color = SuccessGreen,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            Button(
+                onClick = {
+                    onSave(name, phone, bio)
+                    savedFeedback = true
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                enabled = name.isNotBlank(),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = RoyalNavy,
+                    contentColor = PureWhite
+                )
+            ) {
+                Text("SAVE CHANGES", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}

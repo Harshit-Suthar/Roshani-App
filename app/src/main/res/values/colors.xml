@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="navy_abyss">#FF021024</color>
+    <color name="royal_navy">#FF052659</color>
+    <color name="steel_blue">#FF5483B3</color>
+    <color name="mist_blue">#FF7DA0CA</color>
+    <color name="ice_sky">#FFC1E8FF</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>
