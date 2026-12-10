@@ -16,6 +16,9 @@ interface CourseDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCourse(course: CourseEntity)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCourseIfNotExists(course: CourseEntity)
+
     // Get all enrolled courses
     @Query("SELECT * FROM courses")
     fun getAllCourses(): Flow<List<CourseEntity>>

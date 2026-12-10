@@ -22,6 +22,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "LearnHub"
+rootProject.name = "Roshani Technologies"
 include(":app")
  

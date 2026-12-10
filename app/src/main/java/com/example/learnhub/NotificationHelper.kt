@@ -21,7 +21,7 @@ object NotificationHelper {
 
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "LearnHub Announcements",
+                "Roshani Technologies Announcements",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description =

@@ -4,15 +4,19 @@ package com.example.learnhub
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.auth.providers.builtin.Email
 import com.example.learnhub.data.AnnouncementEntity
 import com.example.learnhub.data.QuizResultEntity
 import com.example.learnhub.data.CourseEntity
 import com.example.learnhub.data.EnrollmentEntity
 import com.example.learnhub.data.LearnHubDatabase
 import com.example.learnhub.data.LessonProgressEntity
+import com.example.learnhub.data.SupabaseProfileRepository
 import com.example.learnhub.data.UserEntity
 import com.example.learnhub.ui.theme.*
 import androidx.compose.runtime.LaunchedEffect
@@ -292,7 +296,7 @@ fun DashboardScreen(
                             shape = RoundedCornerShape(50)
                         ) {
                             Text(
-                                text = "LearnHub",
+                                text = "Roshani Technologies",
                                 color = IceSky,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
@@ -731,6 +735,43 @@ fun LearnHubApp(
     val userDao = database.userDao()
     val announcementDao = database.announcementDao()
 
+    LaunchedEffect(Unit) {
+        val samplesInitialized = withContext(Dispatchers.IO) {
+            val preferences = context.getSharedPreferences(
+                "learnhub_preferences",
+                Context.MODE_PRIVATE
+            )
+            preferences.getBoolean(
+                "sample_courses_initialized",
+                false
+            )
+        }
+
+        if (!samplesInitialized) {
+            sampleCourses.forEach { course ->
+                courseDao.insertCourseIfNotExists(
+                    CourseEntity(
+                        title = course.title,
+                        instructor = course.instructor,
+                        description = course.description,
+                        duration = course.duration,
+                        category = course.category,
+                        progress = 0f
+                    )
+                )
+            }
+
+            withContext(Dispatchers.IO) {
+                context.getSharedPreferences(
+                    "learnhub_preferences",
+                    Context.MODE_PRIVATE
+                ).edit()
+                    .putBoolean("sample_courses_initialized", true)
+                    .apply()
+            }
+        }
+    }
+
     val selectedCourseTitle = selectedCourse?.title ?: ""
 
     val userProfileFlow = remember(userDao, currentUserEmail) {
@@ -895,7 +936,7 @@ fun LearnHubApp(
 
             announcementDao.insertAnnouncement(
                 AnnouncementEntity(
-                    title = "Welcome to LearnHub",
+                    title = "Welcome to Roshani Technologies",
                     message = "Welcome! Start exploring courses and improve your programming skills."
                 )
             )
@@ -934,36 +975,67 @@ fun LearnHubApp(
 
         "login" -> {
             LoginScreen(
-                onLogin = { email ->
+                onLogin = { email, password ->
 
                     scope.launch {
                         val normalizedEmail = email.trim().lowercase()
 
-                        // Look up the profile for this email
-                        val existingUser = userDao.getUserByEmailOnce(normalizedEmail)
-
-                        if (existingUser == null) {
-                            val existingUsers = userDao.getAllUsers().first()
-                            val assignedRole = if (existingUsers.isEmpty()) {
-                                "Admin"
-                            } else {
-                                "Student"
+                        try {
+                            // Step 1: Authenticate with Supabase
+                            SupabaseClientProvider.client.auth.signInWith(Email) {
+                                this.email = normalizedEmail
+                                this.password = password
                             }
 
-                            // Create a basic profile if none exists for this email
+                            // Step 2: Retrieve the authenticated user's cloud profile
+                            val cloudProfile =
+                                SupabaseProfileRepository().getCurrentUserProfile()
+
+                            // Step 3: Find the existing local Room profile
+                            val existingUser =
+                                userDao.getUserByEmailOnce(normalizedEmail)
+
+                            // Step 4: Synchronize cloud profile into Room
                             userDao.insertUser(
                                 UserEntity(
-                                    name = normalizedEmail.substringBefore("@"),
+                                    id = existingUser?.id ?: 0,
+                                    name = cloudProfile.fullName.ifBlank {
+                                        existingUser?.name
+                                            ?: normalizedEmail.substringBefore("@")
+                                    },
                                     email = normalizedEmail,
-                                    role = assignedRole
+                                    phone = cloudProfile.phone
+                                        ?: existingUser?.phone
+                                        ?: "",
+                                    bio = cloudProfile.bio
+                                        ?: existingUser?.bio
+                                        ?: "",
+                                    role = cloudProfile.role
                                 )
                             )
+
+                            // Step 5: Establish the local app session
+                            currentUserEmail = normalizedEmail
+
+                            // Step 6: Open dashboard
+                            currentScreen = "dashboard"
+
+                        } catch (e: Exception) {
+
+                            // Do not leave an authenticated cloud session
+                            // if profile synchronization fails.
+                            try {
+                                SupabaseClientProvider.client.auth.signOut()
+                            } catch (_: Exception) {
+                                // Ignore secondary logout errors.
+                            }
+
+                            Toast.makeText(
+                                context,
+                                "Login failed: ${e.message ?: "Please check your credentials."}",
+                                Toast.LENGTH_LONG
+                            ).show()
                         }
-
-                        currentUserEmail = normalizedEmail
-
-                        // Open the dashboard
-                        currentScreen = "dashboard"
                     }
                 },
                 onRegister = {
@@ -974,37 +1046,52 @@ fun LearnHubApp(
 
         "register" -> {
             RegisterScreen(
-                onRegister = { name, email ->
+                onRegister = { name, email, password ->
 
                     scope.launch {
                         val normalizedEmail = email.trim().lowercase()
 
-                        // Check whether a profile already exists for this email
-                        val existingUser = userDao.getUserByEmailOnce(normalizedEmail)
-                        val existingUsers = userDao.getAllUsers().first()
+                        try {
+                            // Create the account in Supabase Auth
+                            SupabaseClientProvider.client.auth.signUpWith(Email) {
+                                this.email = normalizedEmail
+                                this.password = password
+                            }
 
-                        val assignedRole = existingUser?.role ?: if (existingUsers.isEmpty()) {
-                            "Admin"
-                        } else {
-                            "Student"
-                        }
+                            // Check whether a local profile already exists
+                            val existingUser =
+                                userDao.getUserByEmailOnce(normalizedEmail)
 
-                        // Save or update this user's profile
-                        userDao.insertUser(
-                            UserEntity(
-                                id = existingUser?.id ?: 0,
-                                name = name.trim(),
-                                email = normalizedEmail,
-                                phone = existingUser?.phone ?: "",
-                                bio = existingUser?.bio ?: "",
-                                role = assignedRole
+                            // Create or update the local profile
+                            userDao.insertUser(
+                                UserEntity(
+                                    id = existingUser?.id ?: 0,
+                                    name = name.trim(),
+                                    email = normalizedEmail,
+                                    phone = existingUser?.phone ?: "",
+                                    bio = existingUser?.bio ?: "",
+                                    role = existingUser?.role ?: "Student"
+                                )
                             )
-                        )
 
-                        currentUserEmail = normalizedEmail
+                            // If email confirmation is required,
+                            // the user may need to verify before logging in.
+                            Toast.makeText(
+                                context,
+                                "Account created. Check your email if verification is required.",
+                                Toast.LENGTH_LONG
+                            ).show()
 
-                        // Open the dashboard
-                        currentScreen = "dashboard"
+                            currentScreen = "login"
+
+                        } catch (e: Exception) {
+
+                            Toast.makeText(
+                                context,
+                                "Registration failed: ${e.message ?: "Please try again."}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
                     }
                 },
                 onLogin = {
@@ -1039,11 +1126,30 @@ fun LearnHubApp(
                     currentScreen = "courseManagement"
                 },
                 onLogout = {
-                    currentUserEmail = ""
-                    selectedCourse = null
-                    selectedLesson = null
-                    quizResult = null
-                    currentScreen = "login"
+
+                    scope.launch {
+                        try {
+                            // Sign out from Supabase
+                            SupabaseClientProvider.client.auth.signOut()
+
+                        } catch (e: Exception) {
+
+                            Toast.makeText(
+                                context,
+                                "Cloud logout warning: ${e.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+
+                        } finally {
+
+                            // Clear local session regardless of network result
+                            currentUserEmail = ""
+                            selectedCourse = null
+                            selectedLesson = null
+                            quizResult = null
+                            currentScreen = "login"
+                        }
+                    }
                 }
             )
         }
@@ -1429,7 +1535,7 @@ fun LearnHubApp(
 
 @Composable
 fun LoginScreen(
-    onLogin: (String) -> Unit,
+    onLogin: (String, String) -> Unit,
     onRegister: () -> Unit
 ) {
     var email by remember { mutableStateOf("") }
@@ -1458,14 +1564,14 @@ fun LoginScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "WELCOME TO THE",
+                    text = "WELCOME TO",
                     style = MaterialTheme.typography.labelMedium,
                     color = IceSky,
                     letterSpacing = 1.4.sp
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "LEARNHUB APP",
+                    text = "ROSHANI TECHNOLOGIES",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = PureWhite
@@ -1539,7 +1645,7 @@ fun LoginScreen(
 
                 Button(
                     onClick = {
-                        onLogin(email)
+                        onLogin(email.trim(), password)
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1573,7 +1679,7 @@ fun LoginScreen(
 
 @Composable
 fun RegisterScreen(
-    onRegister: (String, String) -> Unit,
+    onRegister: (String, String, String) -> Unit,
     onLogin: () -> Unit
 ) {
     var name by remember { mutableStateOf("") }
@@ -1619,7 +1725,7 @@ fun RegisterScreen(
                 Spacer(modifier = Modifier.height(4.dp))
 
                 Text(
-                    text = "Join LearnHub and start learning today",
+                    text = "Join Roshani Technologies and start learning today",
                     style = MaterialTheme.typography.bodySmall,
                     color = IceSky
                 )
@@ -1687,7 +1793,7 @@ fun RegisterScreen(
 
                 Button(
                     onClick = {
-                        onRegister(name, email)
+                        onRegister(name.trim(), email.trim(), password)
                     },
                     modifier = Modifier
                         .fillMaxWidth()
