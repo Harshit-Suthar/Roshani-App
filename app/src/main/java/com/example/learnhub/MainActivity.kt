@@ -10,6 +10,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import com.example.learnhub.data.AnnouncementEntity
 import com.example.learnhub.data.QuizResultEntity
 import com.example.learnhub.data.CourseEntity
@@ -709,6 +711,22 @@ fun LearnHubApp(
         mutableStateOf<QuizResult?>(null)
     }
 
+    var isAuthLoading by remember {
+        mutableStateOf(false)
+    }
+
+    var isProfileSaving by remember {
+        mutableStateOf(false)
+    }
+
+    var profileSaveSuccess by remember {
+        mutableStateOf(false)
+    }
+
+    var profileSaveError by remember {
+        mutableStateOf<String?>(null)
+    }
+
     // Connect to the Room database
     val context = LocalContext.current
 
@@ -975,9 +993,12 @@ fun LearnHubApp(
 
         "login" -> {
             LoginScreen(
+                isLoading = isAuthLoading,
                 onLogin = { email, password ->
+                    if (isAuthLoading) return@LoginScreen
 
                     scope.launch {
+                        isAuthLoading = true
                         val normalizedEmail = email.trim().lowercase()
 
                         try {
@@ -1032,9 +1053,15 @@ fun LearnHubApp(
 
                             Toast.makeText(
                                 context,
-                                "Login failed: ${e.message ?: "Please check your credentials."}",
+                                formatAuthErrorMessage(
+                                    prefix = "Login failed",
+                                    error = e,
+                                    fallback = "Please check your credentials."
+                                ),
                                 Toast.LENGTH_LONG
                             ).show()
+                        } finally {
+                            isAuthLoading = false
                         }
                     }
                 },
@@ -1046,9 +1073,12 @@ fun LearnHubApp(
 
         "register" -> {
             RegisterScreen(
+                isLoading = isAuthLoading,
                 onRegister = { name, email, password ->
+                    if (isAuthLoading) return@RegisterScreen
 
                     scope.launch {
+                        isAuthLoading = true
                         val normalizedEmail = email.trim().lowercase()
 
                         try {
@@ -1056,6 +1086,11 @@ fun LearnHubApp(
                             SupabaseClientProvider.client.auth.signUpWith(Email) {
                                 this.email = normalizedEmail
                                 this.password = password
+
+                                // Send the user's name to Supabase Auth metadata
+                                data = buildJsonObject {
+                                    put("name", name.trim())
+                                }
                             }
 
                             // Check whether a local profile already exists
@@ -1088,9 +1123,15 @@ fun LearnHubApp(
 
                             Toast.makeText(
                                 context,
-                                "Registration failed: ${e.message ?: "Please try again."}",
+                                formatAuthErrorMessage(
+                                    prefix = "Registration failed",
+                                    error = e,
+                                    fallback = "Please try again."
+                                ),
                                 Toast.LENGTH_LONG
                             ).show()
+                        } finally {
+                            isAuthLoading = false
                         }
                     }
                 },
@@ -1374,22 +1415,56 @@ fun LearnHubApp(
         "profile" -> {
             ProfileScreen(
                 user = userProfile,
+                isSaving = isProfileSaving,
+                saveSuccess = profileSaveSuccess,
+                saveError = profileSaveError,
+                onClearStatus = {
+                    profileSaveSuccess = false
+                    profileSaveError = null
+                },
                 onSave = { name, phone, bio ->
+                    if (isProfileSaving) return@ProfileScreen
 
                     userProfile?.let { user ->
 
                         scope.launch {
+                            isProfileSaving = true
+                            profileSaveSuccess = false
+                            profileSaveError = null
+
                             userDao.updateUser(
                                 userId = user.id,
-                                name = name,
-                                phone = phone,
-                                bio = bio,
+                                name = name.trim(),
+                                phone = phone.trim(),
+                                bio = bio.trim(),
                                 role = user.role
                             )
+
+                            try {
+                                SupabaseProfileRepository().updateCurrentUserProfile(
+                                    fullName = name,
+                                    phone = phone,
+                                    bio = bio
+                                )
+                                profileSaveSuccess = true
+                            } catch (e: Exception) {
+                                val errorMessage =
+                                    "Cloud profile sync failed: ${e.message ?: "Please try again."}"
+                                profileSaveError = errorMessage
+                                Toast.makeText(
+                                    context,
+                                    errorMessage,
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } finally {
+                                isProfileSaving = false
+                            }
                         }
                     }
                 },
                 onBack = {
+                    profileSaveSuccess = false
+                    profileSaveError = null
                     currentScreen = "dashboard"
                 }
             )
@@ -1533,10 +1608,35 @@ fun LearnHubApp(
 
 
 
+private fun formatAuthErrorMessage(
+    prefix: String,
+    error: Exception,
+    fallback: String
+): String {
+    val rawMessage = error.message.orEmpty()
+    val detail = when {
+        rawMessage.contains("over_email_send_rate_limit", ignoreCase = true) ||
+            rawMessage.contains("email rate limit", ignoreCase = true) ->
+            "Email sending limit reached on Supabase. Please wait and try again, or disable 'Confirm email' / configure Custom SMTP in Supabase Auth settings."
+        rawMessage.contains("email_not_confirmed", ignoreCase = true) ->
+            "Please verify your email address before logging in."
+        rawMessage.contains("invalid_credentials", ignoreCase = true) ->
+            "Invalid email or password."
+        rawMessage.contains("user_already_exists", ignoreCase = true) ||
+            rawMessage.contains("already registered", ignoreCase = true) ->
+            "An account with this email already exists."
+        rawMessage.isNotBlank() -> rawMessage
+        else -> fallback
+    }
+    return "$prefix: $detail"
+}
+
+
 @Composable
 fun LoginScreen(
     onLogin: (String, String) -> Unit,
-    onRegister: () -> Unit
+    onRegister: () -> Unit,
+    isLoading: Boolean = false
 ) {
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -1650,7 +1750,7 @@ fun LoginScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp),
-                    enabled = email.isNotBlank() && password.isNotBlank(),
+                    enabled = !isLoading && email.isNotBlank() && password.isNotBlank(),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = RoyalNavy,
@@ -1659,12 +1759,18 @@ fun LoginScreen(
                         disabledContentColor = PureWhite.copy(alpha = 0.85f)
                     )
                 ) {
-                    Text("LOGIN", fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (isLoading) "LOGGING IN..." else "LOGIN",
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                TextButton(onClick = onRegister) {
+                TextButton(
+                    onClick = onRegister,
+                    enabled = !isLoading
+                ) {
                     Text(
                         text = "Don't have an account? Click to register",
                         color = SteelBlue,
@@ -1680,7 +1786,8 @@ fun LoginScreen(
 @Composable
 fun RegisterScreen(
     onRegister: (String, String, String) -> Unit,
-    onLogin: () -> Unit
+    onLogin: () -> Unit,
+    isLoading: Boolean = false
 ) {
     var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
@@ -1798,7 +1905,7 @@ fun RegisterScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp),
-                    enabled = name.isNotBlank() && email.isNotBlank() && password.isNotBlank(),
+                    enabled = !isLoading && name.isNotBlank() && email.isNotBlank() && password.isNotBlank(),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = RoyalNavy,
@@ -1807,12 +1914,18 @@ fun RegisterScreen(
                         disabledContentColor = PureWhite.copy(alpha = 0.85f)
                     )
                 ) {
-                    Text("CREATE ACCOUNT", fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (isLoading) "CREATING ACCOUNT..." else "CREATE ACCOUNT",
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                TextButton(onClick = onLogin) {
+                TextButton(
+                    onClick = onLogin,
+                    enabled = !isLoading
+                ) {
                     Text(
                         text = "Already have an account? Login",
                         color = SteelBlue,

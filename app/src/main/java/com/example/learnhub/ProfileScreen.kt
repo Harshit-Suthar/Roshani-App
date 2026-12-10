@@ -21,7 +21,11 @@ import com.example.learnhub.ui.theme.*
 fun ProfileScreen(
     user: UserEntity?,
     onSave: (String, String, String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    isSaving: Boolean = false,
+    saveSuccess: Boolean = false,
+    saveError: String? = null,
+    onClearStatus: () -> Unit = {}
 ) {
     var name by remember(user?.id) {
         mutableStateOf(user?.name ?: "")
@@ -34,8 +38,6 @@ fun ProfileScreen(
     var bio by remember(user?.id) {
         mutableStateOf(user?.bio ?: "")
     }
-
-    var savedFeedback by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -139,7 +141,7 @@ fun ProfileScreen(
                         value = name,
                         onValueChange = {
                             name = it
-                            savedFeedback = false
+                            onClearStatus()
                         },
                         label = { Text("Full Name") },
                         leadingIcon = { PersonIcon(tint = SteelBlue) },
@@ -169,7 +171,7 @@ fun ProfileScreen(
                         value = phone,
                         onValueChange = {
                             phone = it
-                            savedFeedback = false
+                            onClearStatus()
                         },
                         label = { Text("Phone Number") },
                         modifier = Modifier.fillMaxWidth(),
@@ -184,7 +186,7 @@ fun ProfileScreen(
                         value = bio,
                         onValueChange = {
                             bio = it
-                            savedFeedback = false
+                            onClearStatus()
                         },
                         label = { Text("About Me") },
                         modifier = Modifier.fillMaxWidth(),
@@ -195,7 +197,21 @@ fun ProfileScreen(
                 }
             }
 
-            if (savedFeedback) {
+            if (saveError != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer
+                ) {
+                    Text(
+                        text = saveError,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
+            } else if (saveSuccess) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -216,19 +232,21 @@ fun ProfileScreen(
             Button(
                 onClick = {
                     onSave(name, phone, bio)
-                    savedFeedback = true
                 },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp),
-                enabled = name.isNotBlank(),
+                enabled = !isSaving && name.isNotBlank(),
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = RoyalNavy,
                     contentColor = PureWhite
                 )
             ) {
-                Text("SAVE CHANGES", fontWeight = FontWeight.Bold)
+                Text(
+                    text = if (isSaving) "SAVING..." else "SAVE CHANGES",
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
