@@ -1,6 +1,7 @@
 package com.example.learnhub
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -30,11 +31,15 @@ class RoleAccessControlTest {
 
     private val studentEmail = "role_test_student@learnhub.com"
     private val instructorEmail = "role_test_instructor@learnhub.com"
+    private val facultyEmail = "role_test_faculty@learnhub.com"
     private val adminEmail = "role_test_admin@learnhub.com"
+    private val invalidRoleEmail = "role_test_invalid@learnhub.com"
 
     private val studentSupabaseId = "role-test-student-uuid"
     private val instructorSupabaseId = "role-test-instructor-uuid"
+    private val facultySupabaseId = "role-test-faculty-uuid"
     private val adminSupabaseId = "role-test-admin-uuid"
+    private val invalidRoleSupabaseId = "role-test-invalid-uuid"
 
     private lateinit var database: LearnHubDatabase
 
@@ -66,10 +71,26 @@ class RoleAccessControlTest {
             )
             userDao.insertUser(
                 UserEntity(
+                    name = "Test Faculty",
+                    email = facultyEmail,
+                    role = "Faculty",
+                    supabaseUserId = facultySupabaseId
+                )
+            )
+            userDao.insertUser(
+                UserEntity(
                     name = "Test Admin",
                     email = adminEmail,
                     role = "Admin",
                     supabaseUserId = adminSupabaseId
+                )
+            )
+            userDao.insertUser(
+                UserEntity(
+                    name = "Invalid Role User",
+                    email = invalidRoleEmail,
+                    role = "SuperAdmin",
+                    supabaseUserId = invalidRoleSupabaseId
                 )
             )
         }
@@ -274,5 +295,158 @@ class RoleAccessControlTest {
         composeRule.onNodeWithText("My Dashboard").assertIsDisplayed()
         composeRule.onNodeWithText("Course Management").assertDoesNotExist()
         composeRule.onNodeWithText("Manage Courses").assertDoesNotExist()
+    }
+
+    @Test
+    fun faculty_doesNotSeeAdminButtonsOnDashboard() {
+        composeRule.setContent {
+            LearnHubTheme {
+                DashboardScreen(userRole = "Faculty", pendingLegacyCount = 1)
+            }
+        }
+
+        composeRule.onNodeWithText("My Dashboard").assertIsDisplayed()
+        composeRule.onNodeWithText("Create Announcement").assertIsDisplayed()
+        composeRule.onNodeWithText("Manage Users").assertDoesNotExist()
+        composeRule.onNodeWithText("Manage Courses").assertDoesNotExist()
+        composeRule.onNodeWithText("Legacy Reconciliation (1 pending)").assertDoesNotExist()
+    }
+
+    @Test
+    fun faculty_cannotAccessUserManagement_viaNavigationRoute() {
+        composeRule.setContent {
+            LearnHubTheme {
+                LearnHubApp(
+                    initialScreen = "userManagement",
+                    initialUserEmail = facultyEmail,
+                    initialSupabaseUserId = facultySupabaseId,
+                    requestNotificationPermission = false,
+                    databaseOverride = database,
+                    syncCloudOnLaunch = false
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("My Dashboard")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNodeWithText("My Dashboard").assertIsDisplayed()
+        composeRule.onNodeWithText("User Management").assertDoesNotExist()
+        composeRule.onNodeWithText("Manage Users").assertDoesNotExist()
+    }
+
+    @Test
+    fun missingProfile_failsClosedAndCannotAccessAdminScreens() {
+        composeRule.setContent {
+            LearnHubTheme {
+                LearnHubApp(
+                    initialScreen = "userManagement",
+                    initialUserEmail = "missing@learnhub.com",
+                    initialSupabaseUserId = "missing-supabase-uuid",
+                    requestNotificationPermission = false,
+                    databaseOverride = database,
+                    syncCloudOnLaunch = false
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("My Dashboard")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNodeWithText("My Dashboard").assertIsDisplayed()
+        composeRule.onNodeWithText("User Management").assertDoesNotExist()
+        composeRule.onNodeWithText("Manage Users").assertDoesNotExist()
+    }
+
+    @Test
+    fun invalidRole_failsClosedAndCannotAccessAdminScreens() {
+        composeRule.setContent {
+            LearnHubTheme {
+                LearnHubApp(
+                    initialScreen = "legacyReconciliation",
+                    initialUserEmail = invalidRoleEmail,
+                    initialSupabaseUserId = invalidRoleSupabaseId,
+                    requestNotificationPermission = false,
+                    databaseOverride = database,
+                    syncCloudOnLaunch = false
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("My Dashboard")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNodeWithText("My Dashboard").assertIsDisplayed()
+        composeRule.onNodeWithText("Legacy Reconciliation").assertDoesNotExist()
+    }
+
+    @Test
+    fun admin_canAccessLegacyReconciliationScreen_viaDashboard() {
+        composeRule.setContent {
+            LearnHubTheme {
+                LearnHubApp(
+                    initialScreen = "dashboard",
+                    initialUserEmail = adminEmail,
+                    initialSupabaseUserId = adminSupabaseId,
+                    requestNotificationPermission = false,
+                    databaseOverride = database,
+                    syncCloudOnLaunch = false
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("Legacy Reconciliation")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNodeWithText("Legacy Reconciliation")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("UNRESOLVED ENROLLMENTS (0)")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNodeWithText("Legacy Reconciliation").assertIsDisplayed()
+    }
+
+    @Test
+    fun logout_clearsSessionAndReturnsToLogin() {
+        composeRule.setContent {
+            LearnHubTheme {
+                LearnHubApp(
+                    initialScreen = "dashboard",
+                    initialUserEmail = studentEmail,
+                    initialSupabaseUserId = studentSupabaseId,
+                    requestNotificationPermission = false,
+                    databaseOverride = database,
+                    syncCloudOnLaunch = false
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("Logout")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNodeWithText("Logout").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("ROSHANI TECHNOLOGIES")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNode(hasText("LOGIN") and hasClickAction()).assertIsDisplayed()
+        composeRule.onNodeWithText("My Dashboard").assertDoesNotExist()
     }
 }
