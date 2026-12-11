@@ -6,17 +6,25 @@ import io.github.jan.supabase.postgrest.Postgrest
 
 object SupabaseClientProvider {
 
-    private const val SUPABASE_URL =
-        "https://kwglzrrtjukqjdwzcprn.supabase.co"
+    private val supabaseUrl: String
+        get() = BuildConfig.SUPABASE_URL.trim().also {
+            require(it.isNotEmpty()) {
+                "SUPABASE_URL is missing. Set it in the root .env file."
+            }
+        }
 
-    private const val SUPABASE_PUBLISHABLE_KEY =
-        "sb_publishable_UOVqxF9MvDqXgtW8Qi02pg_AwR79EvP"
+    private val supabasePublishableKey: String
+        get() = BuildConfig.SUPABASE_PUBLISHABLE_KEY.trim().also {
+            require(it.isNotEmpty()) {
+                "SUPABASE_PUBLISHABLE_KEY is missing. Set it in the root .env file."
+            }
+        }
 
     val client by lazy {
 
         createSupabaseClient(
-            supabaseUrl = SUPABASE_URL,
-            supabaseKey = SUPABASE_PUBLISHABLE_KEY
+            supabaseUrl = supabaseUrl,
+            supabaseKey = supabasePublishableKey
         ) {
             install(Auth)
             install(Postgrest)

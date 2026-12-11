@@ -6,6 +6,34 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+val envFileText = providers
+    .fileContents(rootProject.layout.projectDirectory.file(".env"))
+    .asText
+    .orNull
+
+val dotEnvValues: Map<String, String> = buildMap {
+    envFileText
+        ?.lineSequence()
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() && !it.startsWith("#") && '=' in it }
+        ?.forEach { rawLine ->
+            val cleanLine = rawLine.removePrefix("export ").trim()
+            val eqIndex = cleanLine.indexOf('=')
+            if (eqIndex > 0) {
+                val key = cleanLine.substring(0, eqIndex).trim()
+                val value = cleanLine.substring(eqIndex + 1).trim()
+                    .removeSurrounding("\"")
+                    .removeSurrounding("'")
+                put(key, value)
+            }
+        }
+}
+
+fun resolveEnvVar(name: String): String {
+    val raw = dotEnvValues[name] ?: providers.environmentVariable(name).orNull.orEmpty()
+    return raw.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
 android {
     namespace = "com.example.learnhub"
     compileSdk {
@@ -20,6 +48,13 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField("String", "SUPABASE_URL", "\"${resolveEnvVar("SUPABASE_URL")}\"")
+        buildConfigField(
+            "String",
+            "SUPABASE_PUBLISHABLE_KEY",
+            "\"${resolveEnvVar("SUPABASE_PUBLISHABLE_KEY")}\""
+        )
     }
 
     buildTypes {
@@ -36,6 +71,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     sourceSets {
         getByName("androidTest").assets.directories.add("$projectDir/schemas")

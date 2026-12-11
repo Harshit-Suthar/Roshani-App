@@ -15,3 +15,6 @@
 local.properties
 .kotlin/
 hs_err_pid*.log
+.env
+.env.*
+!.env.example
