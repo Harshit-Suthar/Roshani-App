@@ -307,6 +307,130 @@ class Migration8To9Test {
         }
     }
 
+    @Test
+    fun migrateEmptyDatabase8To12_andRepeatedStartupSucceeds() = runBlocking {
+        val emptyDbName = "migration_empty_8_12_test.db"
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        context.deleteDatabase(emptyDbName)
+
+        try {
+            helper.createDatabase(emptyDbName, 8).close()
+
+            val migratedDb = helper.runMigrationsAndValidate(
+                emptyDbName,
+                12,
+                true,
+                LearnHubDatabase.MIGRATION_8_9,
+                LearnHubDatabase.MIGRATION_9_10,
+                LearnHubDatabase.MIGRATION_10_11,
+                LearnHubDatabase.MIGRATION_11_12
+            )
+            migratedDb.query("PRAGMA foreign_key_check").use { cursor ->
+                assertFalse(cursor.moveToFirst())
+            }
+            migratedDb.close()
+
+            // Repeated Room database open/startup after migration
+            repeat(2) {
+                val roomDb = Room.databaseBuilder(
+                    context,
+                    LearnHubDatabase::class.java,
+                    emptyDbName
+                ).addMigrations(
+                    LearnHubDatabase.MIGRATION_8_9,
+                    LearnHubDatabase.MIGRATION_9_10,
+                    LearnHubDatabase.MIGRATION_10_11,
+                    LearnHubDatabase.MIGRATION_11_12
+                ).build()
+                try {
+                    assertTrue(roomDb.courseDao().getAllCourses().first().isEmpty())
+                } finally {
+                    roomDb.close()
+                }
+            }
+        } finally {
+            context.deleteDatabase(emptyDbName)
+        }
+    }
+
+    @Test
+    fun migratePopulatedDatabase8To12_preservesZeroAndNonZeroProgressAndRepeatedStartup() = runBlocking {
+        val fullChainDbName = "migration_full_8_12_test.db"
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        context.deleteDatabase(fullChainDbName)
+
+        try {
+            helper.createDatabase(fullChainDbName, 8).apply {
+                execSQL(
+                    """
+                    INSERT INTO `courses` (`title`, `instructor`, `description`, `duration`, `category`, `progress`)
+                    VALUES ('Zero Progress Course', 'Inst Z', 'Desc Z', '2 Weeks', 'Gen', 0.0)
+                    """.trimIndent()
+                )
+                execSQL(
+                    """
+                    INSERT INTO `courses` (`title`, `instructor`, `description`, `duration`, `category`, `progress`)
+                    VALUES ('Half Progress Course', 'Inst H', 'Desc H', '4 Weeks', 'Gen', 0.5)
+                    """.trimIndent()
+                )
+                execSQL(
+                    """
+                    INSERT INTO `users` (`id`, `name`, `email`, `phone`, `bio`, `role`)
+                    VALUES (1, 'Learner One', 'learner1@learnhub.com', '', '', 'Student')
+                    """.trimIndent()
+                )
+                execSQL(
+                    """
+                    INSERT INTO `enrollments` (`userEmail`, `courseTitle`, `progress`, `enrolledAt`)
+                    VALUES ('learner1@learnhub.com', 'Half Progress Course', 0.5, 1700000000100)
+                    """.trimIndent()
+                )
+                close()
+            }
+
+            val validated = helper.runMigrationsAndValidate(
+                fullChainDbName,
+                12,
+                true,
+                LearnHubDatabase.MIGRATION_8_9,
+                LearnHubDatabase.MIGRATION_9_10,
+                LearnHubDatabase.MIGRATION_10_11,
+                LearnHubDatabase.MIGRATION_11_12
+            )
+            validated.query("PRAGMA foreign_key_check").use { cursor ->
+                assertFalse(cursor.moveToFirst())
+            }
+            validated.close()
+
+            repeat(2) {
+                val roomDb = Room.databaseBuilder(
+                    context,
+                    LearnHubDatabase::class.java,
+                    fullChainDbName
+                ).addMigrations(
+                    LearnHubDatabase.MIGRATION_8_9,
+                    LearnHubDatabase.MIGRATION_9_10,
+                    LearnHubDatabase.MIGRATION_10_11,
+                    LearnHubDatabase.MIGRATION_11_12
+                ).build()
+                try {
+                    val courses = roomDb.courseDao().getAllCourses().first()
+                    assertEquals(2, courses.size)
+                    val legacyRows = roomDb.legacyCourseProgressDao().getAllLegacyCourseProgress().first()
+                    assertEquals(2, legacyRows.size)
+                    assertTrue(legacyRows.all { it.claimedByUserEmail == null && it.resolutionStatus == "PENDING" })
+                    val enrollments = roomDb.enrollmentDao().getEnrollmentsForUser("learner1@learnhub.com").first()
+                    assertEquals(1, enrollments.size)
+                    assertEquals(0.5f, enrollments.first().progress, 0.0001f)
+                } finally {
+                    roomDb.close()
+                }
+            }
+        } finally {
+            context.deleteDatabase(fullChainDbName)
+        }
+    }
+
     private data class MigratedCourseRow(
         val id: String,
         val title: String,

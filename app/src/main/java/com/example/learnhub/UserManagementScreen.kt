@@ -68,10 +68,10 @@ fun UserManagementScreen(
 
                 val avatarBg = when (user.role) {
                     "Admin" -> RoyalNavy
-                    "Instructor" -> SteelBlue
+                    "Instructor", "Faculty" -> SteelBlue
                     else -> IceSky
                 }
-                val avatarFg = if (user.role == "Student") NavyAbyss else PureWhite
+                val avatarFg = if (user.role in setOf("Admin", "Instructor", "Faculty")) PureWhite else NavyAbyss
 
                 Surface(
                     modifier = Modifier.fillMaxWidth(),

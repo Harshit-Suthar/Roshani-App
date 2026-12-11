@@ -9,6 +9,8 @@ import io.github.jan.supabase.postgrest.exception.PostgrestRestException
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.query.Order
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.time.Instant
 import java.util.UUID
@@ -526,7 +528,7 @@ class SupabaseCourseRepository(
     suspend fun syncCoursesToRoom(
         courseDao: CourseDao,
         pageSize: Int = DEFAULT_PAGE_SIZE
-    ): CourseSyncResult {
+    ): CourseSyncResult = withContext(Dispatchers.IO) {
         require(pageSize > 0) { "Page size must be > 0." }
 
         val seenIds = LinkedHashSet<String>()
@@ -534,7 +536,7 @@ class SupabaseCourseRepository(
         var syncedCoursesCount = 0
         var currentPage = 0
 
-        return try {
+        try {
             while (true) {
                 val pageResult = getCoursesPage(page = currentPage, pageSize = pageSize)
                 pagesFetched++

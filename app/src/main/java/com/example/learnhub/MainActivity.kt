@@ -29,6 +29,7 @@ import com.example.learnhub.data.UserEntity
 import com.example.learnhub.ui.theme.*
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -837,7 +838,11 @@ fun LearnHubApp(
 
         // Non-destructively sync paginated cloud courses into Room; offline failures keep cached courses
         if (syncCloudOnLaunch) {
-            SupabaseCourseRepository().syncCoursesToRoom(courseDao)
+            val launchSyncResult = SupabaseCourseRepository().syncCoursesToRoom(courseDao)
+            if (!launchSyncResult.isComplete && !launchSyncResult.errorMessage.isNullOrBlank()) {
+                cloudCourseSyncMessage =
+                    "Partial/offline sync (cached courses preserved): ${launchSyncResult.errorMessage}"
+            }
         }
     }
 
@@ -1049,6 +1054,8 @@ fun LearnHubApp(
                             // Step 5: Open dashboard
                             currentScreen = "dashboard"
 
+                        } catch (ce: CancellationException) {
+                            throw ce
                         } catch (e: Exception) {
 
                             // Do not leave an authenticated cloud session
@@ -1129,6 +1136,8 @@ fun LearnHubApp(
 
                             currentScreen = "login"
 
+                        } catch (ce: CancellationException) {
+                            throw ce
                         } catch (e: Exception) {
 
                             withContext(Dispatchers.Main) {
@@ -1173,7 +1182,7 @@ fun LearnHubApp(
                     currentScreen = "createAnnouncement"
                 },
                 unreadAnnouncementCount = unreadAnnouncementCount,
-                userRole = userProfile?.role ?: "Student",
+                userRole = normalizeUserRole(userProfile?.role),
                 pendingLegacyCount = pendingLegacyCount,
                 onOpenUserManagement = {
                     currentScreen = "userManagement"
@@ -1192,6 +1201,8 @@ fun LearnHubApp(
                             // Sign out from Supabase
                             SupabaseClientProvider.client.auth.signOut()
 
+                        } catch (ce: CancellationException) {
+                            throw ce
                         } catch (e: Exception) {
 
                             withContext(Dispatchers.Main) {
@@ -1210,6 +1221,12 @@ fun LearnHubApp(
                             selectedCourse = null
                             selectedLesson = null
                             quizResult = null
+                            isProfileSaving = false
+                            profileSaveSuccess = false
+                            profileSaveError = null
+                            reconciliationStatusMessage = null
+                            cloudCourseSyncMessage = null
+                            isCloudCoursesSyncing = false
                             currentScreen = "login"
                         }
                     }
@@ -1272,6 +1289,7 @@ fun LearnHubApp(
                         enrolledCourseIds.contains(selectedCourseId),
 
                     onEnroll = {
+                        if (normalizedUserEmail.isBlank()) return@CourseDetailsScreen
                         scope.launch {
                             val targetCourseId = resolveOrInsertCourseId(courseDao, effectiveCourse)
                             selectedCourse = effectiveCourse.copy(id = targetCourseId)
@@ -1351,7 +1369,7 @@ fun LearnHubApp(
                     lesson = lesson,
 
                     onMarkCompleted = {
-
+                        if (normalizedUserEmail.isBlank()) return@VideoLessonScreen
                         selectedCourse?.let { course ->
 
                             scope.launch {
@@ -1427,9 +1445,10 @@ fun LearnHubApp(
                     quizResult = calculatedResult
 
                     // Save the result in Room database
-                    selectedCourse?.let { course ->
+                    if (normalizedUserEmail.isNotBlank()) {
+                        selectedCourse?.let { course ->
 
-                        scope.launch {
+                            scope.launch {
                             val effectiveCourse = if (course.id.isBlank() && selectedCourseId.isNotBlank()) {
                                 course.copy(id = selectedCourseId)
                             } else {
@@ -1450,6 +1469,7 @@ fun LearnHubApp(
                                     percentage = calculatedResult.percentage
                                 )
                             )
+                            }
                         }
                     }
 
@@ -1526,6 +1546,8 @@ fun LearnHubApp(
                                     bio = bio
                                 )
                                 profileSaveSuccess = true
+                            } catch (ce: CancellationException) {
+                                throw ce
                             } catch (e: Exception) {
                                 val errorMessage =
                                     "Cloud profile sync failed: ${e.message ?: "Please try again."}"
@@ -1626,7 +1648,7 @@ fun LearnHubApp(
                 ) {
                     CircularProgressIndicator(color = RoyalNavy)
                 }
-            } else if (userProfile?.role == "Admin") {
+            } else if (normalizeUserRole(userProfile?.role) == "Admin") {
 
                 UserManagementScreen(
                     users = allUsers,
@@ -1634,7 +1656,7 @@ fun LearnHubApp(
                         scope.launch {
                             userDao.updateUserRole(
                                 userId = userId,
-                                newRole = newRole
+                                newRole = normalizeUserRole(newRole)
                             )
                         }
                     },
@@ -1658,7 +1680,7 @@ fun LearnHubApp(
                 ) {
                     CircularProgressIndicator(color = RoyalNavy)
                 }
-            } else if (userProfile?.role == "Admin") {
+            } else if (normalizeUserRole(userProfile?.role) == "Admin") {
                 CourseManagementScreen(
                     courses = allCoursesForManagement,
 
@@ -1720,7 +1742,7 @@ fun LearnHubApp(
                 ) {
                     CircularProgressIndicator(color = RoyalNavy)
                 }
-            } else if (userProfile?.role == "Admin") {
+            } else if (normalizeUserRole(userProfile?.role) == "Admin") {
                 LegacyReconciliationScreen(
                     unresolvedEnrollments = allUnresolvedEnrollments,
                     unresolvedLessonProgress = allUnresolvedLessonProgress,
@@ -1736,6 +1758,8 @@ fun LearnHubApp(
                                     selectedCourseId = courseId
                                 )
                                 "Enrollment #$legacyId assigned."
+                            } catch (ce: CancellationException) {
+                                throw ce
                             } catch (e: Exception) {
                                 "Reconciliation failed: ${e.message}"
                             }
@@ -1746,6 +1770,8 @@ fun LearnHubApp(
                             reconciliationStatusMessage = try {
                                 reconciliationRepository.discardUnresolvedEnrollment(legacyId)
                                 "Enrollment #$legacyId discarded."
+                            } catch (ce: CancellationException) {
+                                throw ce
                             } catch (e: Exception) {
                                 "Discard failed: ${e.message}"
                             }
@@ -1760,6 +1786,8 @@ fun LearnHubApp(
                                     selectedCourseId = courseId
                                 )
                                 "Lesson progress #$legacyId assigned."
+                            } catch (ce: CancellationException) {
+                                throw ce
                             } catch (e: Exception) {
                                 "Reconciliation failed: ${e.message}"
                             }
@@ -1770,6 +1798,8 @@ fun LearnHubApp(
                             reconciliationStatusMessage = try {
                                 reconciliationRepository.discardUnresolvedLessonProgress(legacyId)
                                 "Lesson progress #$legacyId discarded."
+                            } catch (ce: CancellationException) {
+                                throw ce
                             } catch (e: Exception) {
                                 "Discard failed: ${e.message}"
                             }
@@ -1792,7 +1822,7 @@ fun LearnHubApp(
 
 
 
-private fun formatAuthErrorMessage(
+internal fun formatAuthErrorMessage(
     prefix: String,
     error: Exception,
     fallback: String
@@ -2186,11 +2216,13 @@ fun CourseCatalogueScreen(
                 }
 
                 if (!cloudSyncMessage.isNullOrBlank()) {
+                    val isSyncError = cloudSyncMessage.startsWith("Partial/offline") ||
+                        cloudSyncMessage.contains("failed", ignoreCase = true)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = cloudSyncMessage,
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
+                        color = if (isSyncError) DangerRed else TextSecondary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
@@ -2851,6 +2883,16 @@ fun VideoLessonScreen(
 
 internal fun normalizeEmail(email: String): String = email.trim().lowercase()
 
+internal fun normalizeUserRole(rawRole: String?): String {
+    return when (rawRole?.trim()?.lowercase()) {
+        "admin" -> "Admin"
+        "faculty" -> "Faculty"
+        "instructor" -> "Instructor"
+        "student" -> "Student"
+        else -> "Student"
+    }
+}
+
 internal suspend fun syncAuthenticatedUserProfile(
     userDao: UserDao,
     supabaseUserId: String,
@@ -2883,7 +2925,7 @@ internal suspend fun syncAuthenticatedUserProfile(
             bio = cloudProfile.bio
                 ?: existingUser?.bio
                 ?: "",
-            role = cloudProfile.role,
+            role = normalizeUserRole(cloudProfile.role),
             supabaseUserId = normalizedSupabaseUserId
         )
     )
@@ -2913,7 +2955,7 @@ internal suspend fun registerLocalUserProfile(
             email = normalizedEmail,
             phone = existingUser?.phone ?: "",
             bio = existingUser?.bio ?: "",
-            role = existingUser?.role ?: "Student",
+            role = normalizeUserRole(existingUser?.role),
             supabaseUserId = normalizedSupabaseUserId
         )
     )
