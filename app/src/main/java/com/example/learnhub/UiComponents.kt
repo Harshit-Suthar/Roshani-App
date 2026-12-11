@@ -306,12 +306,12 @@ fun RolePillBadge(
 ) {
     val containerColor = when (role) {
         "Admin" -> RoyalNavy
-        "Instructor" -> SteelBlue
+        "Instructor", "Faculty" -> SteelBlue
         else -> IceSky
     }
     val contentColor = when (role) {
         "Admin" -> IceSky
-        "Instructor" -> PureWhite
+        "Instructor", "Faculty" -> PureWhite
         else -> NavyAbyss
     }
 
