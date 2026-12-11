@@ -42,9 +42,10 @@ interface CourseDao {
     @Transaction
     suspend fun upsertCloudCourses(courses: List<CourseEntity>): Int {
         var upsertedCount = 0
+        val seenIds = LinkedHashSet<String>()
         for (course in courses) {
             val trimmedId = course.id.trim()
-            if (trimmedId.isEmpty()) continue
+            if (trimmedId.isEmpty() || !seenIds.add(trimmedId)) continue
             val normalizedCourse = course.copy(id = trimmedId)
             val existing = getCourseByIdOnce(trimmedId)
             if (existing == null) {

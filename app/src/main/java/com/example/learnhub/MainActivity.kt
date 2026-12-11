@@ -32,6 +32,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.content.Context
@@ -718,7 +719,9 @@ fun LearnHubApp(
     initialScreen: String = "login",
     initialUserEmail: String = "",
     initialSupabaseUserId: String = "",
-    requestNotificationPermission: Boolean = true
+    requestNotificationPermission: Boolean = true,
+    databaseOverride: LearnHubDatabase? = null,
+    syncCloudOnLaunch: Boolean = true
 ) {
 
     var currentScreen by remember {
@@ -776,8 +779,8 @@ fun LearnHubApp(
             }
         }
 
-    val database = remember(context) {
-        LearnHubDatabase.getDatabase(context)
+    val database = remember(context, databaseOverride) {
+        databaseOverride ?: LearnHubDatabase.getDatabase(context)
     }
 
     val courseDao = database.courseDao()
@@ -833,7 +836,9 @@ fun LearnHubApp(
         }
 
         // Non-destructively sync paginated cloud courses into Room; offline failures keep cached courses
-        SupabaseCourseRepository().syncCoursesToRoom(courseDao)
+        if (syncCloudOnLaunch) {
+            SupabaseCourseRepository().syncCoursesToRoom(courseDao)
+        }
     }
 
     val normalizedUserEmail = remember(currentUserEmail) {
@@ -924,8 +929,12 @@ fun LearnHubApp(
         }
     }
 
-    val userProfile by userProfileFlow
-        .collectAsStateWithLifecycle(initialValue = null)
+    val userProfileLoadState by remember(userProfileFlow) {
+        userProfileFlow.map<UserEntity?, Pair<Boolean, UserEntity?>> { true to it }
+    }.collectAsStateWithLifecycle(initialValue = false to null)
+
+    val isProfileResolved = currentSupabaseUserId.isBlank() || userProfileLoadState.first
+    val userProfile = userProfileLoadState.second
 
     val allUsers by allUsersFlow
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -1681,7 +1690,14 @@ fun LearnHubApp(
         }
 
         "legacyReconciliation" -> {
-            if (userProfile?.role == "Admin") {
+            if (!isProfileResolved) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = RoyalNavy)
+                }
+            } else if (userProfile?.role == "Admin") {
                 LegacyReconciliationScreen(
                     unresolvedEnrollments = allUnresolvedEnrollments,
                     unresolvedLessonProgress = allUnresolvedLessonProgress,

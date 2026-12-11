@@ -157,4 +157,44 @@ class SupabaseCourseTest {
             runBlocking { repository.getCoursesPage(page = 0, pageSize = 0) }
         }
     }
+
+    @Test
+    fun getAllCourses_preservesDeterministicOrderAcrossPages_andStopsOnBlankIdOrEmptyPages() = runBlocking {
+        // Verify deterministic created_at ASC NULLS LAST, id ASC order is preserved across pages
+        val orderedDataset = listOf(
+            SupabaseCourse(id = "b-id", title = "Early B", createdAt = "2026-01-01T00:00:00Z"),
+            SupabaseCourse(id = "a-id", title = "Mid A", createdAt = "2026-01-02T00:00:00Z"),
+            SupabaseCourse(id = "null-1", title = "Null 1", createdAt = null),
+            SupabaseCourse(id = "null-2", title = "Null 2", createdAt = null)
+        )
+        val orderedRepo = SupabaseCourseRepository(
+            pageFetcher = CoursePageFetcher { from, to ->
+                val start = from.toInt()
+                if (start >= orderedDataset.size) emptyList()
+                else orderedDataset.subList(start, minOf(to.toInt() + 1, orderedDataset.size))
+            }
+        )
+
+        val collected = orderedRepo.getAllCourses(pageSize = 3)
+        assertEquals(listOf("b-id", "a-id", "null-1", "null-2"), collected.map { it.id })
+
+        // Verify all-blank-id page stops cleanly without infinite paging
+        var pageCalls = 0
+        val blankPageRepo = SupabaseCourseRepository(
+            pageFetcher = CoursePageFetcher { from, _ ->
+                pageCalls++
+                if (from == 0L) {
+                    listOf(
+                        SupabaseCourse(id = "  ", title = "Blank 1"),
+                        SupabaseCourse(id = "", title = "Blank 2"),
+                        SupabaseCourse(id = " ", title = "Blank 3")
+                    )
+                } else {
+                    emptyList()
+                }
+            }
+        )
+        assertTrue(blankPageRepo.getAllCourses(pageSize = 2).isEmpty())
+        assertEquals(1, pageCalls)
+    }
 }
