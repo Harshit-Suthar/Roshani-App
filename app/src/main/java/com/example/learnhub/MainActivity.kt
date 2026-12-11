@@ -1059,15 +1059,17 @@ fun LearnHubApp(
                                 // Ignore secondary logout errors.
                             }
 
-                            Toast.makeText(
-                                context,
-                                formatAuthErrorMessage(
-                                    prefix = "Login failed",
-                                    error = e,
-                                    fallback = "Please check your credentials."
-                                ),
-                                Toast.LENGTH_LONG
-                            ).show()
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(
+                                    context,
+                                    formatAuthErrorMessage(
+                                        prefix = "Login failed",
+                                        error = e,
+                                        fallback = "Please check your credentials."
+                                    ),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
                         } finally {
                             isAuthLoading = false
                         }
@@ -1117,25 +1119,29 @@ fun LearnHubApp(
 
                             // If email confirmation is required,
                             // the user may need to verify before logging in.
-                            Toast.makeText(
-                                context,
-                                "Account created. Check your email if verification is required.",
-                                Toast.LENGTH_LONG
-                            ).show()
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(
+                                    context,
+                                    "Account created. Check your email if verification is required.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
 
                             currentScreen = "login"
 
                         } catch (e: Exception) {
 
-                            Toast.makeText(
-                                context,
-                                formatAuthErrorMessage(
-                                    prefix = "Registration failed",
-                                    error = e,
-                                    fallback = "Please try again."
-                                ),
-                                Toast.LENGTH_LONG
-                            ).show()
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(
+                                    context,
+                                    formatAuthErrorMessage(
+                                        prefix = "Registration failed",
+                                        error = e,
+                                        fallback = "Please try again."
+                                    ),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
                         } finally {
                             isAuthLoading = false
                         }
@@ -1188,11 +1194,13 @@ fun LearnHubApp(
 
                         } catch (e: Exception) {
 
-                            Toast.makeText(
-                                context,
-                                "Cloud logout warning: ${e.message}",
-                                Toast.LENGTH_LONG
-                            ).show()
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(
+                                    context,
+                                    "Cloud logout warning: ${e.message}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
 
                         } finally {
 
@@ -1522,11 +1530,13 @@ fun LearnHubApp(
                                 val errorMessage =
                                     "Cloud profile sync failed: ${e.message ?: "Please try again."}"
                                 profileSaveError = errorMessage
-                                Toast.makeText(
-                                    context,
-                                    errorMessage,
-                                    Toast.LENGTH_LONG
-                                ).show()
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(
+                                        context,
+                                        errorMessage,
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
                             } finally {
                                 isProfileSaving = false
                             }
@@ -1609,8 +1619,14 @@ fun LearnHubApp(
         }
 
         "userManagement" -> {
-
-            if (userProfile?.role == "Admin") {
+            if (!isProfileResolved) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = RoyalNavy)
+                }
+            } else if (userProfile?.role == "Admin") {
 
                 UserManagementScreen(
                     users = allUsers,
@@ -1635,7 +1651,14 @@ fun LearnHubApp(
         }
 
         "courseManagement" -> {
-            if (userProfile?.role == "Admin") {
+            if (!isProfileResolved) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = RoyalNavy)
+                }
+            } else if (userProfile?.role == "Admin") {
                 CourseManagementScreen(
                     courses = allCoursesForManagement,
 

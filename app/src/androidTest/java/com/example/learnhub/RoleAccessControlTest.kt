@@ -1,7 +1,6 @@
 package com.example.learnhub
 
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -10,7 +9,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.performTextInput
+import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.learnhub.data.LearnHubDatabase
@@ -33,13 +32,19 @@ class RoleAccessControlTest {
     private val instructorEmail = "role_test_instructor@learnhub.com"
     private val adminEmail = "role_test_admin@learnhub.com"
 
+    private val studentSupabaseId = "role-test-student-uuid"
+    private val instructorSupabaseId = "role-test-instructor-uuid"
+    private val adminSupabaseId = "role-test-admin-uuid"
+
     private lateinit var database: LearnHubDatabase
 
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        database = LearnHubDatabase.getDatabase(context)
-        cleanupTestUsers()
+        database = Room.inMemoryDatabaseBuilder(
+            context,
+            LearnHubDatabase::class.java
+        ).build()
 
         runBlocking {
             val userDao = database.userDao()
@@ -47,21 +52,24 @@ class RoleAccessControlTest {
                 UserEntity(
                     name = "Test Student",
                     email = studentEmail,
-                    role = "Student"
+                    role = "Student",
+                    supabaseUserId = studentSupabaseId
                 )
             )
             userDao.insertUser(
                 UserEntity(
                     name = "Test Instructor",
                     email = instructorEmail,
-                    role = "Instructor"
+                    role = "Instructor",
+                    supabaseUserId = instructorSupabaseId
                 )
             )
             userDao.insertUser(
                 UserEntity(
                     name = "Test Admin",
                     email = adminEmail,
-                    role = "Admin"
+                    role = "Admin",
+                    supabaseUserId = adminSupabaseId
                 )
             )
         }
@@ -69,14 +77,7 @@ class RoleAccessControlTest {
 
     @After
     fun tearDown() {
-        cleanupTestUsers()
-    }
-
-    private fun cleanupTestUsers() {
-        database.openHelper.writableDatabase.execSQL(
-            "DELETE FROM users WHERE email IN (?, ?, ?)",
-            arrayOf(studentEmail, instructorEmail, adminEmail)
-        )
+        database.close()
     }
 
     @Test
@@ -111,13 +112,16 @@ class RoleAccessControlTest {
     fun admin_canAccessUserManagementScreen() {
         composeRule.setContent {
             LearnHubTheme {
-                LearnHubApp(requestNotificationPermission = false)
+                LearnHubApp(
+                    initialScreen = "dashboard",
+                    initialUserEmail = adminEmail,
+                    initialSupabaseUserId = adminSupabaseId,
+                    requestNotificationPermission = false,
+                    databaseOverride = database,
+                    syncCloudOnLaunch = false
+                )
             }
         }
-
-        composeRule.onNodeWithText("Email ID").performTextInput(adminEmail)
-        composeRule.onNodeWithText("Password").performTextInput("pass123")
-        composeRule.onNode(hasText("LOGIN") and hasClickAction()).performClick()
 
         composeRule.waitUntil(timeoutMillis = 5_000) {
             composeRule.onAllNodesWithText("Manage Users")
@@ -143,13 +147,16 @@ class RoleAccessControlTest {
     fun admin_canAccessCourseManagementScreen() {
         composeRule.setContent {
             LearnHubTheme {
-                LearnHubApp(requestNotificationPermission = false)
+                LearnHubApp(
+                    initialScreen = "dashboard",
+                    initialUserEmail = adminEmail,
+                    initialSupabaseUserId = adminSupabaseId,
+                    requestNotificationPermission = false,
+                    databaseOverride = database,
+                    syncCloudOnLaunch = false
+                )
             }
         }
-
-        composeRule.onNodeWithText("Email ID").performTextInput(adminEmail)
-        composeRule.onNodeWithText("Password").performTextInput("pass123")
-        composeRule.onNode(hasText("LOGIN") and hasClickAction()).performClick()
 
         composeRule.waitUntil(timeoutMillis = 5_000) {
             composeRule.onAllNodesWithText("Manage Courses")
@@ -176,7 +183,10 @@ class RoleAccessControlTest {
                 LearnHubApp(
                     initialScreen = "userManagement",
                     initialUserEmail = studentEmail,
-                    requestNotificationPermission = false
+                    initialSupabaseUserId = studentSupabaseId,
+                    requestNotificationPermission = false,
+                    databaseOverride = database,
+                    syncCloudOnLaunch = false
                 )
             }
         }
@@ -198,7 +208,10 @@ class RoleAccessControlTest {
                 LearnHubApp(
                     initialScreen = "userManagement",
                     initialUserEmail = instructorEmail,
-                    requestNotificationPermission = false
+                    initialSupabaseUserId = instructorSupabaseId,
+                    requestNotificationPermission = false,
+                    databaseOverride = database,
+                    syncCloudOnLaunch = false
                 )
             }
         }
@@ -220,7 +233,10 @@ class RoleAccessControlTest {
                 LearnHubApp(
                     initialScreen = "courseManagement",
                     initialUserEmail = studentEmail,
-                    requestNotificationPermission = false
+                    initialSupabaseUserId = studentSupabaseId,
+                    requestNotificationPermission = false,
+                    databaseOverride = database,
+                    syncCloudOnLaunch = false
                 )
             }
         }
@@ -242,7 +258,10 @@ class RoleAccessControlTest {
                 LearnHubApp(
                     initialScreen = "courseManagement",
                     initialUserEmail = instructorEmail,
-                    requestNotificationPermission = false
+                    initialSupabaseUserId = instructorSupabaseId,
+                    requestNotificationPermission = false,
+                    databaseOverride = database,
+                    syncCloudOnLaunch = false
                 )
             }
         }
