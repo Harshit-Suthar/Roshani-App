@@ -68,7 +68,7 @@ fun UserManagementScreen(
 
                 val avatarBg = when (user.role) {
                     "Admin" -> RoyalNavy
-                    "Instructor" -> SteelBlue
+                    "Instructor", "Faculty" -> SteelBlue
                     else -> IceSky
                 }
                 val avatarFg = if (user.role == "Student") NavyAbyss else PureWhite
@@ -155,6 +155,7 @@ fun UserManagementScreen(
                                     listOf(
                                         "Student",
                                         "Instructor",
+                                        "Faculty",
                                         "Admin"
                                     ).forEach { role ->
                                         DropdownMenuItem(

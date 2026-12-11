@@ -2,16 +2,29 @@
 package com.example.learnhub
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
-import io.github.jan.supabase.auth.auth
-import io.github.jan.supabase.auth.providers.builtin.Email
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
+import com.example.learnhub.auth.AuthResult
+import com.example.learnhub.auth.AuthRoles
+import com.example.learnhub.auth.BruteForceLockoutManager
+import com.example.learnhub.auth.EmailOtpManager
+import com.example.learnhub.auth.GoogleOAuthManager
+import com.example.learnhub.auth.GoogleOAuthResult
+import com.example.learnhub.auth.LearnHubAuthRepository
+import com.example.learnhub.auth.OAuthCallbackParams
+import com.example.learnhub.auth.OAuthCsrfStateManager
+import com.example.learnhub.auth.OtpActionResult
+import com.example.learnhub.auth.SharedPreferencesKeyValueStorage
+import com.example.learnhub.auth.SupabaseAuthBackendGateway
+import com.example.learnhub.auth.SupabaseEdgeSecurityService
+import com.example.learnhub.auth.SupabaseGoogleOAuthGateway
+import com.example.learnhub.auth.SupabaseOtpGateway
 import com.example.learnhub.data.AnnouncementDao
 import com.example.learnhub.data.AnnouncementEntity
 import com.example.learnhub.data.QuizResultEntity
@@ -30,6 +43,7 @@ import com.example.learnhub.ui.theme.*
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -192,13 +206,32 @@ private val sampleCourses = listOf(
 
 class MainActivity : ComponentActivity() {
 
+    private val pendingOAuthCallbackUrl = MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SupabaseClientProvider.initialize(applicationContext)
+        captureOAuthIntent(intent)
 
         setContent {
             LearnHubTheme {
-                LearnHubApp()
+                LearnHubApp(oauthCallbackUrlFlow = pendingOAuthCallbackUrl)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureOAuthIntent(intent)
+    }
+
+    private fun captureOAuthIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == SupabaseClientProvider.OAUTH_REDIRECT_SCHEME &&
+            data.host == SupabaseClientProvider.OAUTH_REDIRECT_HOST
+        ) {
+            pendingOAuthCallbackUrl.value = data.toString()
         }
     }
 }
@@ -721,7 +754,8 @@ fun LearnHubApp(
     initialSupabaseUserId: String = "",
     requestNotificationPermission: Boolean = true,
     databaseOverride: LearnHubDatabase? = null,
-    syncCloudOnLaunch: Boolean = true
+    syncCloudOnLaunch: Boolean = true,
+    oauthCallbackUrlFlow: MutableStateFlow<String?> = remember { MutableStateFlow(null) }
 ) {
 
     var currentScreen by remember {
@@ -750,6 +784,10 @@ fun LearnHubApp(
 
     var isAuthLoading by remember {
         mutableStateOf(false)
+    }
+
+    var authStatusMessage by remember {
+        mutableStateOf<String?>(null)
     }
 
     var isProfileSaving by remember {
@@ -794,6 +832,48 @@ fun LearnHubApp(
         LegacyReconciliationRepository(database)
     }
 
+    val authSecurityStorage = remember(context) {
+        SharedPreferencesKeyValueStorage(
+            context.applicationContext.getSharedPreferences(
+                "learnhub_auth_security_prefs",
+                Context.MODE_PRIVATE
+            )
+        )
+    }
+    val lockoutManager = remember(authSecurityStorage) {
+        BruteForceLockoutManager(storage = authSecurityStorage)
+    }
+    val csrfStateManager = remember(authSecurityStorage) {
+        OAuthCsrfStateManager(storage = authSecurityStorage)
+    }
+    val backendSecurityService = remember {
+        SupabaseEdgeSecurityService()
+    }
+    val emailOtpManager = remember(authSecurityStorage, lockoutManager) {
+        EmailOtpManager(
+            gateway = SupabaseOtpGateway { SupabaseClientProvider.client },
+            storage = authSecurityStorage,
+            lockoutManager = lockoutManager
+        )
+    }
+    val googleOAuthManager = remember(csrfStateManager, backendSecurityService) {
+        GoogleOAuthManager(
+            csrfStateManager = csrfStateManager,
+            backendSecurityService = backendSecurityService,
+            oAuthGateway = SupabaseGoogleOAuthGateway { SupabaseClientProvider.client }
+        )
+    }
+    val authRepository = remember(userDao, lockoutManager, backendSecurityService, context) {
+        SupabaseClientProvider.initialize(context)
+        LearnHubAuthRepository(
+            userDao = userDao,
+            authGateway = SupabaseAuthBackendGateway({ SupabaseClientProvider.client }),
+            lockoutManager = lockoutManager,
+            backendSecurityService = backendSecurityService,
+            encryptedSessionManager = SupabaseClientProvider.encryptedSessionManager
+        )
+    }
+
     var isSampleDataReady by remember {
         mutableStateOf(false)
     }
@@ -805,6 +885,43 @@ fun LearnHubApp(
     }
     var reconciliationStatusMessage by remember {
         mutableStateOf<String?>(null)
+    }
+
+    val incomingOAuthUrl by oauthCallbackUrlFlow.collectAsStateWithLifecycle()
+
+    LaunchedEffect(incomingOAuthUrl) {
+        val rawUrl = incomingOAuthUrl ?: return@LaunchedEffect
+        oauthCallbackUrlFlow.value = null
+        val params = OAuthCallbackParams.fromUrlString(rawUrl) ?: return@LaunchedEffect
+        isAuthLoading = true
+        try {
+            when (val oauthResult = googleOAuthManager.handleOAuthCallback(params)) {
+                is GoogleOAuthResult.Success -> {
+                    when (val authRes = authRepository.completeExternalSessionSignIn(oauthResult.session)) {
+                        is AuthResult.Authenticated -> {
+                            authStatusMessage = null
+                            currentSupabaseUserId = authRes.supabaseUserId
+                            currentUserEmail = authRes.email
+                            currentScreen = "dashboard"
+                        }
+                        is AuthResult.LockedOut -> {
+                            authStatusMessage = authRes.message
+                        }
+                        is AuthResult.Failure -> {
+                            authStatusMessage = authRes.message
+                        }
+                    }
+                }
+                is GoogleOAuthResult.Failure -> {
+                    authStatusMessage = oauthResult.message
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, oauthResult.message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        } finally {
+            isAuthLoading = false
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -833,6 +950,28 @@ fun LearnHubApp(
             )
         } finally {
             isSampleDataReady = true
+        }
+
+        // Restore encrypted persisted session on normal app launch
+        if (databaseOverride == null &&
+            initialScreen == "login" &&
+            initialSupabaseUserId.isBlank()
+        ) {
+            isAuthLoading = true
+            try {
+                when (val restored = authRepository.restoreSession()) {
+                    is AuthResult.Authenticated -> {
+                        currentSupabaseUserId = restored.supabaseUserId
+                        currentUserEmail = restored.email
+                        currentScreen = "dashboard"
+                    }
+                    else -> {
+                        // Stay on login screen if no valid encrypted session exists
+                    }
+                }
+            } finally {
+                isAuthLoading = false
+            }
         }
 
         // Non-destructively sync paginated cloud courses into Room; offline failures keep cached courses
@@ -1001,82 +1140,149 @@ fun LearnHubApp(
         "login" -> {
             LoginScreen(
                 isLoading = isAuthLoading,
+                statusMessage = authStatusMessage,
                 onLogin = { email, password ->
                     if (isAuthLoading) return@LoginScreen
 
                     scope.launch {
                         isAuthLoading = true
-                        val normalizedEmail = email.trim().lowercase()
-
+                        authStatusMessage = null
                         try {
-                            // Step 1: Authenticate with Supabase
-                            SupabaseClientProvider.client.auth.signInWith(Email) {
-                                this.email = normalizedEmail
-                                this.password = password
-                            }
-
-                            val authenticatedUser =
-                                SupabaseClientProvider.client.auth.currentUserOrNull()
-                                    ?: throw IllegalStateException(
-                                        "No authenticated Supabase user found."
-                                    )
-                            val authenticatedSupabaseUserId = authenticatedUser.id.trim()
-                            require(authenticatedSupabaseUserId.isNotEmpty()) {
-                                "Authenticated Supabase user UUID is missing."
-                            }
-
-                            // Step 2: Retrieve the authenticated user's cloud profile
-                            val cloudProfile =
-                                SupabaseProfileRepository().getCurrentUserProfile()
-
-                            val syncedEmail = normalizeEmail(
-                                authenticatedUser.email?.takeIf { it.isNotBlank() }
-                                    ?: normalizedEmail
-                            )
-
-                            // Step 3: Synchronize cloud profile into Room using Supabase UUID only
-                            syncAuthenticatedUserProfile(
-                                userDao = userDao,
-                                supabaseUserId = authenticatedSupabaseUserId,
-                                email = syncedEmail,
-                                cloudProfile = cloudProfile
-                            )
-
-                            // Step 4: Establish the local app session
-                            currentSupabaseUserId = authenticatedSupabaseUserId
-                            currentUserEmail = syncedEmail
-
-                            // Step 5: Open dashboard
-                            currentScreen = "dashboard"
-
-                        } catch (e: Exception) {
-
-                            // Do not leave an authenticated cloud session
-                            // if profile synchronization fails.
-                            try {
-                                SupabaseClientProvider.client.auth.signOut()
-                            } catch (_: Exception) {
-                                // Ignore secondary logout errors.
-                            }
-
-                            withContext(Dispatchers.Main) {
-                                Toast.makeText(
-                                    context,
-                                    formatAuthErrorMessage(
-                                        prefix = "Login failed",
-                                        error = e,
-                                        fallback = "Please check your credentials."
-                                    ),
-                                    Toast.LENGTH_LONG
-                                ).show()
+                            when (val result = authRepository.loginWithEmail(email, password)) {
+                                is AuthResult.Authenticated -> {
+                                    currentSupabaseUserId = result.supabaseUserId
+                                    currentUserEmail = result.email
+                                    currentScreen = "dashboard"
+                                }
+                                is AuthResult.LockedOut -> {
+                                    authStatusMessage = result.message
+                                    withContext(Dispatchers.Main) {
+                                        Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                                is AuthResult.Failure -> {
+                                    val msg = "Login failed: ${result.message}"
+                                    authStatusMessage = msg
+                                    withContext(Dispatchers.Main) {
+                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    }
+                                }
                             }
                         } finally {
                             isAuthLoading = false
                         }
                     }
                 },
+                onGoogleSignIn = {
+                    if (isAuthLoading) return@LoginScreen
+                    scope.launch {
+                        isAuthLoading = true
+                        authStatusMessage = null
+                        try {
+                            val launchRequest = googleOAuthManager.prepareGoogleOAuthLaunch()
+                            val browserIntent = Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse(launchRequest.authorizationUrl)
+                            ).apply {
+                                putExtra("android.support.customtabs.extra.SESSION", null as Bundle?)
+                                addFlags(Intent.FLAG_ACTIVITY_NO_HISTORY)
+                            }
+                            context.startActivity(browserIntent)
+                        } catch (e: Exception) {
+                            val msg = formatAuthErrorMessage(
+                                prefix = "Google Sign-In failed",
+                                error = e,
+                                fallback = "Unable to launch Google authentication."
+                            )
+                            authStatusMessage = msg
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                            }
+                        } finally {
+                            isAuthLoading = false
+                        }
+                    }
+                },
+                onOpenOtpLogin = {
+                    authStatusMessage = null
+                    currentScreen = "otpVerification"
+                },
                 onRegister = {
+                    authStatusMessage = null
                     currentScreen = "register"
+                }
+            )
+        }
+
+        "otpVerification" -> {
+            OtpVerificationScreen(
+                isLoading = isAuthLoading,
+                statusMessage = authStatusMessage,
+                onSendOtp = { email, isResend ->
+                    if (isAuthLoading) return@OtpVerificationScreen
+                    scope.launch {
+                        isAuthLoading = true
+                        authStatusMessage = null
+                        try {
+                            when (val res = emailOtpManager.sendOtp(email = email, isSignUp = false, isResend = isResend)) {
+                                is OtpActionResult.Sent -> {
+                                    authStatusMessage = "OTP sent to ${res.email}. Expires in 10 minutes (${res.remainingResends} resend(s) left)."
+                                }
+                                is OtpActionResult.ResendRestricted -> {
+                                    authStatusMessage = res.message
+                                }
+                                is OtpActionResult.LockedOut -> {
+                                    authStatusMessage = res.message
+                                }
+                                is OtpActionResult.Error -> {
+                                    authStatusMessage = res.message
+                                }
+                                else -> Unit
+                            }
+                        } finally {
+                            isAuthLoading = false
+                        }
+                    }
+                },
+                onVerifyOtp = { email, code ->
+                    if (isAuthLoading) return@OtpVerificationScreen
+                    scope.launch {
+                        isAuthLoading = true
+                        authStatusMessage = null
+                        try {
+                            when (val res = emailOtpManager.verifyOtp(email = email, code = code, isSignUp = false)) {
+                                is OtpActionResult.Verified -> {
+                                    val session = res.session
+                                    if (session != null) {
+                                        when (val authRes = authRepository.completeExternalSessionSignIn(session)) {
+                                            is AuthResult.Authenticated -> {
+                                                currentSupabaseUserId = authRes.supabaseUserId
+                                                currentUserEmail = authRes.email
+                                                currentScreen = "dashboard"
+                                            }
+                                            is AuthResult.LockedOut -> authStatusMessage = authRes.message
+                                            is AuthResult.Failure -> authStatusMessage = authRes.message
+                                        }
+                                    } else {
+                                        authStatusMessage = "Email verified. Please login."
+                                        currentScreen = "login"
+                                    }
+                                }
+                                is OtpActionResult.InvalidOtp -> authStatusMessage = res.message
+                                is OtpActionResult.ExpiredOtp -> authStatusMessage = res.message
+                                is OtpActionResult.LockedOut -> authStatusMessage = res.message
+                                is OtpActionResult.ResendRestricted -> authStatusMessage = res.message
+                                is OtpActionResult.Error -> authStatusMessage = res.message
+                                is OtpActionResult.Sent -> Unit
+                            }
+                        } finally {
+                            isAuthLoading = false
+                        }
+                    }
+                },
+                onBack = {
+                    authStatusMessage = null
+                    currentScreen = "login"
                 }
             )
         }
@@ -1089,59 +1295,34 @@ fun LearnHubApp(
 
                     scope.launch {
                         isAuthLoading = true
-                        val normalizedEmail = email.trim().lowercase()
-
                         try {
-                            // Create the account in Supabase Auth
-                            val signUpResult = SupabaseClientProvider.client.auth.signUpWith(Email) {
-                                this.email = normalizedEmail
-                                this.password = password
-
-                                // Send the user's name to Supabase Auth metadata
-                                data = buildJsonObject {
-                                    put("name", name.trim())
+                            val result = authRepository.registerWithEmail(name, email, password)
+                            result.fold(
+                                onSuccess = {
+                                    withContext(Dispatchers.Main) {
+                                        Toast.makeText(
+                                            context,
+                                            "Account created. Check your email if verification is required.",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                    currentScreen = "login"
+                                },
+                                onFailure = { err ->
+                                    val error = err as? Exception ?: Exception(err.message)
+                                    withContext(Dispatchers.Main) {
+                                        Toast.makeText(
+                                            context,
+                                            formatAuthErrorMessage(
+                                                prefix = "Registration failed",
+                                                error = error,
+                                                fallback = "Please try again."
+                                            ),
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
                                 }
-                            }
-
-                            val registeredSupabaseUserId = (
-                                signUpResult?.id
-                                    ?: SupabaseClientProvider.client.auth.currentUserOrNull()?.id
-                                )?.trim()?.takeIf { it.isNotEmpty() }
-
-                            if (registeredSupabaseUserId != null) {
-                                registerLocalUserProfile(
-                                    userDao = userDao,
-                                    supabaseUserId = registeredSupabaseUserId,
-                                    name = name,
-                                    email = normalizedEmail
-                                )
-                            }
-
-                            // If email confirmation is required,
-                            // the user may need to verify before logging in.
-                            withContext(Dispatchers.Main) {
-                                Toast.makeText(
-                                    context,
-                                    "Account created. Check your email if verification is required.",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }
-
-                            currentScreen = "login"
-
-                        } catch (e: Exception) {
-
-                            withContext(Dispatchers.Main) {
-                                Toast.makeText(
-                                    context,
-                                    formatAuthErrorMessage(
-                                        prefix = "Registration failed",
-                                        error = e,
-                                        fallback = "Please try again."
-                                    ),
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }
+                            )
                         } finally {
                             isAuthLoading = false
                         }
@@ -1188,12 +1369,8 @@ fun LearnHubApp(
                 onLogout = {
 
                     scope.launch {
-                        try {
-                            // Sign out from Supabase
-                            SupabaseClientProvider.client.auth.signOut()
-
-                        } catch (e: Exception) {
-
+                        val logoutResult = authRepository.logout()
+                        logoutResult.onFailure { e ->
                             withContext(Dispatchers.Main) {
                                 Toast.makeText(
                                     context,
@@ -1201,17 +1378,15 @@ fun LearnHubApp(
                                     Toast.LENGTH_LONG
                                 ).show()
                             }
-
-                        } finally {
-
-                            // Clear local session regardless of network result
-                            currentSupabaseUserId = ""
-                            currentUserEmail = ""
-                            selectedCourse = null
-                            selectedLesson = null
-                            quizResult = null
-                            currentScreen = "login"
                         }
+                        // Clear local session regardless of network result
+                        currentSupabaseUserId = ""
+                        currentUserEmail = ""
+                        selectedCourse = null
+                        selectedLesson = null
+                        quizResult = null
+                        authStatusMessage = null
+                        currentScreen = "login"
                     }
                 }
             )
@@ -1626,16 +1801,28 @@ fun LearnHubApp(
                 ) {
                     CircularProgressIndicator(color = RoyalNavy)
                 }
-            } else if (userProfile?.role == "Admin") {
+            } else if (AuthRoles.canManageUsers(userProfile?.role)) {
 
                 UserManagementScreen(
                     users = allUsers,
                     onUpdateRole = { userId, newRole ->
                         scope.launch {
-                            userDao.updateUserRole(
-                                userId = userId,
+                            val targetUser = allUsers.firstOrNull { it.id == userId }
+                                ?: return@launch
+                            val updateResult = authRepository.updateUserRole(
+                                actorRole = userProfile?.role,
+                                targetUser = targetUser,
                                 newRole = newRole
                             )
+                            updateResult.onFailure { err ->
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(
+                                        context,
+                                        err.message ?: "Role update failed.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
                         }
                     },
                     onBack = {
@@ -1658,7 +1845,7 @@ fun LearnHubApp(
                 ) {
                     CircularProgressIndicator(color = RoyalNavy)
                 }
-            } else if (userProfile?.role == "Admin") {
+            } else if (AuthRoles.canManageCourses(userProfile?.role)) {
                 CourseManagementScreen(
                     courses = allCoursesForManagement,
 
@@ -1720,7 +1907,7 @@ fun LearnHubApp(
                 ) {
                     CircularProgressIndicator(color = RoyalNavy)
                 }
-            } else if (userProfile?.role == "Admin") {
+            } else if (AuthRoles.canReconcileLegacy(userProfile?.role)) {
                 LegacyReconciliationScreen(
                     unresolvedEnrollments = allUnresolvedEnrollments,
                     unresolvedLessonProgress = allUnresolvedLessonProgress,
@@ -1820,7 +2007,10 @@ private fun formatAuthErrorMessage(
 fun LoginScreen(
     onLogin: (String, String) -> Unit,
     onRegister: () -> Unit,
-    isLoading: Boolean = false
+    isLoading: Boolean = false,
+    statusMessage: String? = null,
+    onGoogleSignIn: () -> Unit = {},
+    onOpenOtpLogin: () -> Unit = {}
 ) {
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -1891,6 +2081,23 @@ fun LoginScreen(
                     letterSpacing = 1.sp
                 )
 
+                if (!statusMessage.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer
+                    ) {
+                        Text(
+                            text = statusMessage,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(20.dp))
 
                 OutlinedTextField(
@@ -1925,7 +2132,7 @@ fun LoginScreen(
                     )
                 )
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(22.dp))
 
                 Button(
                     onClick = {
@@ -1951,6 +2158,35 @@ fun LoginScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
+                OutlinedButton(
+                    onClick = onGoogleSignIn,
+                    enabled = !isLoading,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, OutlineBorder)
+                ) {
+                    Text(
+                        text = "Continue with Google",
+                        color = NavyAbyss,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                TextButton(
+                    onClick = onOpenOtpLogin,
+                    enabled = !isLoading
+                ) {
+                    Text(
+                        text = "Sign in with Email OTP",
+                        color = RoyalNavy,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
                 TextButton(
                     onClick = onRegister,
                     enabled = !isLoading
@@ -1958,6 +2194,142 @@ fun LoginScreen(
                     Text(
                         text = "Don't have an account? Click to register",
                         color = SteelBlue,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun OtpVerificationScreen(
+    isLoading: Boolean = false,
+    statusMessage: String? = null,
+    onSendOtp: (email: String, isResend: Boolean) -> Unit,
+    onVerifyOtp: (email: String, code: String) -> Unit,
+    onBack: () -> Unit
+) {
+    var email by remember { mutableStateOf("") }
+    var otpCode by remember { mutableStateOf("") }
+    var otpRequested by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SoftSkyGradient)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp)
+    ) {
+        LearnHubTopBar(
+            title = "Email OTP Verification",
+            subtitle = "Verify your identity with a one-time passcode",
+            onBack = onBack
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            color = PureWhite,
+            border = BorderStroke(1.dp, OutlineBorder)
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                if (!statusMessage.isNullOrBlank()) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = SurfaceTint,
+                        border = BorderStroke(1.dp, OutlineBorder)
+                    ) {
+                        Text(
+                            text = statusMessage,
+                            color = NavyAbyss,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = { email = it },
+                    label = { Text("Email Address") },
+                    leadingIcon = { EmailIcon(tint = SteelBlue) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = learnHubTextFieldColors(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email)
+                )
+
+                Button(
+                    onClick = {
+                        otpRequested = true
+                        onSendOtp(email.trim(), false)
+                    },
+                    enabled = !isLoading && email.isNotBlank(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RoyalNavy,
+                        contentColor = PureWhite
+                    )
+                ) {
+                    Text(
+                        text = if (otpRequested) "SEND NEW OTP" else "SEND OTP",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                OutlinedTextField(
+                    value = otpCode,
+                    onValueChange = { input ->
+                        otpCode = input.filter { it.isDigit() }.take(8)
+                    },
+                    label = { Text("6-Digit Verification Code") },
+                    leadingIcon = { LockIcon(tint = SteelBlue) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = learnHubTextFieldColors(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                )
+
+                Button(
+                    onClick = { onVerifyOtp(email.trim(), otpCode.trim()) },
+                    enabled = !isLoading && email.isNotBlank() && otpCode.length >= 6,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SteelBlue,
+                        contentColor = PureWhite
+                    )
+                ) {
+                    Text(
+                        text = if (isLoading) "VERIFYING..." else "VERIFY & SIGN IN",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                TextButton(
+                    onClick = { onSendOtp(email.trim(), true) },
+                    enabled = !isLoading && email.isNotBlank(),
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) {
+                    Text(
+                        text = "Resend OTP Code",
+                        color = RoyalNavy,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
