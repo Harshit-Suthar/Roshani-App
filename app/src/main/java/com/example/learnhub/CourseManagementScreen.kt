@@ -25,14 +25,15 @@ fun CourseManagementScreen(
         String, String, String, String, String
     ) -> Unit,
     onUpdateCourse: (
-        String, String, String, String, String
+        String, String, String, String, String, String
     ) -> Unit,
-    onDeleteCourse: (CourseEntity) -> Unit,
+    onArchiveCourse: (CourseEntity) -> Unit,
+    onRestoreCourse: (CourseEntity) -> Unit,
     onBack: () -> Unit
 ) {
 
     var showDialog by remember { mutableStateOf(false) }
-    var courseToDelete by remember {
+    var courseToArchive by remember {
         mutableStateOf<CourseEntity?>(null)
     }
     var editingCourse by remember {
@@ -110,13 +111,13 @@ fun CourseManagementScreen(
 
                 items(
                     items = courses,
-                    key = { it.title },
+                    key = { it.id },
                     contentType = { "managed_course" }
                 ) { course ->
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(18.dp),
-                        color = PureWhite,
+                        color = if (course.isArchived) SurfaceTint else PureWhite,
                         border = BorderStroke(1.dp, OutlineBorder)
                     ) {
                         Column(
@@ -137,6 +138,23 @@ fun CourseManagementScreen(
                                 )
 
                                 Spacer(modifier = Modifier.width(8.dp))
+
+                                if (course.isArchived) {
+                                    Surface(
+                                        color = DangerRed.copy(alpha = 0.12f),
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Text(
+                                            text = "Archived",
+                                            color = DangerRed,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
 
                                 Surface(
                                     color = IceSky.copy(alpha = 0.7f),
@@ -194,15 +212,29 @@ fun CourseManagementScreen(
                                     Text("Edit", fontWeight = FontWeight.SemiBold)
                                 }
 
-                                TextButton(
-                                    onClick = {
-                                        courseToDelete = course
-                                    },
-                                    colors = ButtonDefaults.textButtonColors(
-                                        contentColor = DangerRed
-                                    )
-                                ) {
-                                    Text("Delete", fontWeight = FontWeight.SemiBold)
+                                if (course.isArchived) {
+                                    OutlinedButton(
+                                        onClick = { onRestoreCourse(course) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, RoyalNavy),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = IceSky.copy(alpha = 0.4f),
+                                            contentColor = RoyalNavy
+                                        )
+                                    ) {
+                                        Text("Restore", fontWeight = FontWeight.SemiBold)
+                                    }
+                                } else {
+                                    TextButton(
+                                        onClick = {
+                                            courseToArchive = course
+                                        },
+                                        colors = ButtonDefaults.textButtonColors(
+                                            contentColor = DangerRed
+                                        )
+                                    ) {
+                                        Text("Archive", fontWeight = FontWeight.SemiBold)
+                                    }
                                 }
                             }
                         }
@@ -238,7 +270,6 @@ fun CourseManagementScreen(
                         value = title,
                         onValueChange = { title = it },
                         label = { Text("Course Title") },
-                        enabled = editingCourse == null,
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         colors = learnHubTextFieldColors(),
@@ -308,7 +339,8 @@ fun CourseManagementScreen(
                                 )
                             } else {
                                 onUpdateCourse(
-                                    existingCourse.title,
+                                    existingCourse.id,
+                                    title,
                                     instructor,
                                     description,
                                     duration,
@@ -343,30 +375,30 @@ fun CourseManagementScreen(
         )
     }
 
-    courseToDelete?.let { course ->
+    courseToArchive?.let { course ->
         AlertDialog(
             onDismissRequest = {
-                courseToDelete = null
+                courseToArchive = null
             },
             containerColor = PureWhite,
             titleContentColor = NavyAbyss,
             title = {
                 Text(
-                    text = "Delete Course?",
+                    text = "Archive Course?",
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
                 Text(
-                    text = "Are you sure you want to delete \"${course.title}\"?",
+                    text = "Are you sure you want to archive \"${course.title}\"? Historical enrollments and quiz results will be preserved.",
                     color = TextPrimary
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        onDeleteCourse(course)
-                        courseToDelete = null
+                        onArchiveCourse(course)
+                        courseToArchive = null
                     },
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -374,13 +406,13 @@ fun CourseManagementScreen(
                         contentColor = PureWhite
                     )
                 ) {
-                    Text("Delete", fontWeight = FontWeight.SemiBold)
+                    Text("Archive", fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(
                     onClick = {
-                        courseToDelete = null
+                        courseToArchive = null
                     },
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = TextSecondary

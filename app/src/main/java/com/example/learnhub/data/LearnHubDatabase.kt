@@ -16,9 +16,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         UserEntity::class,
         AnnouncementEntity::class,
         EnrollmentEntity::class,
-        LegacyCourseProgressEntity::class
+        LegacyCourseProgressEntity::class,
+        LegacyUnresolvedEnrollmentEntity::class,
+        LegacyUnresolvedLessonProgressEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = true
 )
 abstract class LearnHubDatabase : RoomDatabase() {
@@ -36,6 +38,8 @@ abstract class LearnHubDatabase : RoomDatabase() {
     abstract fun enrollmentDao(): EnrollmentDao
 
     abstract fun legacyCourseProgressDao(): LegacyCourseProgressDao
+
+    abstract fun legacyUnresolvedDao(): LegacyUnresolvedDao
 
     companion object {
 
@@ -300,6 +304,379 @@ abstract class LearnHubDatabase : RoomDatabase() {
             }
         }
 
+        // Migration from database version 9 to version 10
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // 1. Create unresolved provenance tables (no FKs to courses)
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `legacy_unresolved_enrollments` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `userEmail` TEXT NOT NULL,
+                        `sourceCourseTitle` TEXT NOT NULL,
+                        `sourceCourseId` TEXT,
+                        `candidateCourseIds` TEXT,
+                        `progress` REAL NOT NULL,
+                        `enrolledAt` INTEGER NOT NULL,
+                        `resolutionReason` TEXT NOT NULL,
+                        `resolvedCourseId` TEXT,
+                        `resolutionStatus` TEXT NOT NULL,
+                        `resolvedAt` INTEGER
+                    )
+                """)
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_legacy_unresolved_enrollments_resolvedCourseId` ON `legacy_unresolved_enrollments` (`resolvedCourseId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_legacy_unresolved_enrollments_sourceCourseId` ON `legacy_unresolved_enrollments` (`sourceCourseId`)"
+                )
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `legacy_unresolved_lesson_progress` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `sourceCourseTitle` TEXT NOT NULL,
+                        `sourceCourseId` TEXT,
+                        `candidateCourseIds` TEXT,
+                        `lessonId` INTEGER NOT NULL,
+                        `lessonTitle` TEXT NOT NULL,
+                        `completed` INTEGER NOT NULL,
+                        `resolutionReason` TEXT NOT NULL,
+                        `claimedByUserEmail` TEXT,
+                        `resolvedCourseId` TEXT,
+                        `resolutionStatus` TEXT NOT NULL,
+                        `resolvedAt` INTEGER
+                    )
+                """)
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_legacy_unresolved_lesson_progress_resolvedCourseId` ON `legacy_unresolved_lesson_progress` (`resolvedCourseId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_legacy_unresolved_lesson_progress_sourceCourseId` ON `legacy_unresolved_lesson_progress` (`sourceCourseId`)"
+                )
+
+                // 2. Rebuild enrollments using (userEmail, courseId) PK + FK ON DELETE RESTRICT
+                val oldEnrollmentsCount = queryCount(db, "SELECT COUNT(*) FROM `enrollments`")
+
+                db.execSQL("""
+                    CREATE TABLE `enrollments_new` (
+                        `userEmail` TEXT NOT NULL,
+                        `courseId` TEXT NOT NULL,
+                        `progress` REAL NOT NULL,
+                        `enrolledAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`userEmail`, `courseId`),
+                        FOREIGN KEY(`courseId`) REFERENCES `courses`(`id`) ON UPDATE CASCADE ON DELETE RESTRICT
+                    )
+                """)
+
+                db.execSQL("""
+                    INSERT INTO `enrollments_new` (
+                        `userEmail`,
+                        `courseId`,
+                        `progress`,
+                        `enrolledAt`
+                    )
+                    SELECT
+                        e.`userEmail`,
+                        (SELECT c.`id` FROM `courses` c WHERE c.`title` = e.`courseTitle`),
+                        e.`progress`,
+                        e.`enrolledAt`
+                    FROM `enrollments` e
+                    WHERE (SELECT COUNT(*) FROM `courses` c WHERE c.`title` = e.`courseTitle`) = 1
+                """)
+
+                db.execSQL("""
+                    INSERT INTO `legacy_unresolved_enrollments` (
+                        `userEmail`,
+                        `sourceCourseTitle`,
+                        `sourceCourseId`,
+                        `candidateCourseIds`,
+                        `progress`,
+                        `enrolledAt`,
+                        `resolutionReason`,
+                        `resolvedCourseId`,
+                        `resolutionStatus`,
+                        `resolvedAt`
+                    )
+                    SELECT
+                        e.`userEmail`,
+                        e.`courseTitle`,
+                        NULL,
+                        CASE
+                            WHEN (SELECT COUNT(*) FROM `courses` c WHERE c.`title` = e.`courseTitle`) > 1
+                            THEN '[' || (
+                                SELECT group_concat(
+                                    '"' || replace(
+                                        replace(
+                                            replace(
+                                                replace(
+                                                    replace(c.`id`, '\', '\\'),
+                                                    '"',
+                                                    '\"'
+                                                ),
+                                                char(10),
+                                                '\n'
+                                            ),
+                                            char(13),
+                                            '\r'
+                                        ),
+                                        char(9),
+                                        '\t'
+                                    ) || '"',
+                                    ','
+                                )
+                                FROM `courses` c
+                                WHERE c.`title` = e.`courseTitle`
+                            ) || ']'
+                            ELSE NULL
+                        END,
+                        e.`progress`,
+                        e.`enrolledAt`,
+                        CASE
+                            WHEN (SELECT COUNT(*) FROM `courses` c WHERE c.`title` = e.`courseTitle`) = 0
+                            THEN 'ORPHAN_NO_COURSE'
+                            ELSE 'AMBIGUOUS_TITLE'
+                        END,
+                        NULL,
+                        'PENDING',
+                        NULL
+                    FROM `enrollments` e
+                    WHERE (SELECT COUNT(*) FROM `courses` c WHERE c.`title` = e.`courseTitle`) != 1
+                """)
+
+                val newEnrollmentsCount = queryCount(db, "SELECT COUNT(*) FROM `enrollments_new`")
+                val newUnresolvedEnrollmentsCount = queryCount(
+                    db,
+                    "SELECT COUNT(*) FROM `legacy_unresolved_enrollments`"
+                )
+                check(oldEnrollmentsCount == newEnrollmentsCount + newUnresolvedEnrollmentsCount) {
+                    "MIGRATION_9_10 enrollments count mismatch: old=$oldEnrollmentsCount, migrated=$newEnrollmentsCount, unresolved=$newUnresolvedEnrollmentsCount"
+                }
+
+                db.execSQL("DROP TABLE `enrollments`")
+                db.execSQL("ALTER TABLE `enrollments_new` RENAME TO `enrollments`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_enrollments_courseId` ON `enrollments` (`courseId`)")
+
+                // 3. Rebuild lesson_progress with (userEmail, courseId, lessonId) PK and move 100% of v9 rows to legacy_unresolved_lesson_progress
+                val oldLessonProgressCount = queryCount(db, "SELECT COUNT(*) FROM `lesson_progress`")
+
+                db.execSQL("""
+                    CREATE TABLE `lesson_progress_new` (
+                        `userEmail` TEXT NOT NULL,
+                        `courseId` TEXT NOT NULL,
+                        `lessonId` INTEGER NOT NULL,
+                        `lessonTitle` TEXT NOT NULL,
+                        `completed` INTEGER NOT NULL,
+                        PRIMARY KEY(`userEmail`, `courseId`, `lessonId`),
+                        FOREIGN KEY(`courseId`) REFERENCES `courses`(`id`) ON UPDATE CASCADE ON DELETE RESTRICT
+                    )
+                """)
+
+                db.execSQL("""
+                    INSERT INTO `legacy_unresolved_lesson_progress` (
+                        `sourceCourseTitle`,
+                        `sourceCourseId`,
+                        `candidateCourseIds`,
+                        `lessonId`,
+                        `lessonTitle`,
+                        `completed`,
+                        `resolutionReason`,
+                        `claimedByUserEmail`,
+                        `resolvedCourseId`,
+                        `resolutionStatus`,
+                        `resolvedAt`
+                    )
+                    SELECT
+                        lp.`courseTitle`,
+                        CASE
+                            WHEN (SELECT COUNT(*) FROM `courses` c WHERE c.`title` = lp.`courseTitle`) = 1
+                            THEN (SELECT c.`id` FROM `courses` c WHERE c.`title` = lp.`courseTitle`)
+                            ELSE NULL
+                        END,
+                        CASE
+                            WHEN (SELECT COUNT(*) FROM `courses` c WHERE c.`title` = lp.`courseTitle`) > 1
+                            THEN '[' || (
+                                SELECT group_concat(
+                                    '"' || replace(
+                                        replace(
+                                            replace(
+                                                replace(
+                                                    replace(c.`id`, '\', '\\'),
+                                                    '"',
+                                                    '\"'
+                                                ),
+                                                char(10),
+                                                '\n'
+                                            ),
+                                            char(13),
+                                            '\r'
+                                        ),
+                                        char(9),
+                                        '\t'
+                                    ) || '"',
+                                    ','
+                                )
+                                FROM `courses` c
+                                WHERE c.`title` = lp.`courseTitle`
+                            ) || ']'
+                            ELSE NULL
+                        END,
+                        lp.`lessonId`,
+                        lp.`lessonTitle`,
+                        lp.`completed`,
+                        CASE
+                            WHEN (SELECT COUNT(*) FROM `courses` c WHERE c.`title` = lp.`courseTitle`) = 0
+                            THEN 'ORPHAN_NO_COURSE'
+                            WHEN (SELECT COUNT(*) FROM `courses` c WHERE c.`title` = lp.`courseTitle`) > 1
+                            THEN 'AMBIGUOUS_TITLE'
+                            ELSE 'UNASSIGNED_USER'
+                        END,
+                        NULL,
+                        CASE
+                            WHEN (SELECT COUNT(*) FROM `courses` c WHERE c.`title` = lp.`courseTitle`) = 1
+                            THEN (SELECT c.`id` FROM `courses` c WHERE c.`title` = lp.`courseTitle`)
+                            ELSE NULL
+                        END,
+                        'PENDING',
+                        NULL
+                    FROM `lesson_progress` lp
+                """)
+
+                val newUnresolvedLessonProgressCount = queryCount(
+                    db,
+                    "SELECT COUNT(*) FROM `legacy_unresolved_lesson_progress`"
+                )
+                check(oldLessonProgressCount == newUnresolvedLessonProgressCount) {
+                    "MIGRATION_9_10 lesson_progress count mismatch: old=$oldLessonProgressCount, unresolved=$newUnresolvedLessonProgressCount"
+                }
+
+                db.execSQL("DROP TABLE `lesson_progress`")
+                db.execSQL("ALTER TABLE `lesson_progress_new` RENAME TO `lesson_progress`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_lesson_progress_courseId` ON `lesson_progress` (`courseId`)")
+
+                // 4. Rebuild quiz_results preserving existing id and courseTitle, adding nullable courseId FK ON DELETE RESTRICT
+                val oldQuizResultsCount = queryCount(db, "SELECT COUNT(*) FROM `quiz_results`")
+
+                db.execSQL("""
+                    CREATE TABLE `quiz_results_new` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `courseId` TEXT,
+                        `courseTitle` TEXT NOT NULL,
+                        `userEmail` TEXT NOT NULL,
+                        `totalQuestions` INTEGER NOT NULL,
+                        `correctAnswers` INTEGER NOT NULL,
+                        `incorrectAnswers` INTEGER NOT NULL,
+                        `unanswered` INTEGER NOT NULL,
+                        `percentage` REAL NOT NULL,
+                        `attemptDate` INTEGER NOT NULL,
+                        FOREIGN KEY(`courseId`) REFERENCES `courses`(`id`) ON UPDATE CASCADE ON DELETE RESTRICT
+                    )
+                """)
+
+                db.execSQL("""
+                    INSERT INTO `quiz_results_new` (
+                        `id`,
+                        `courseId`,
+                        `courseTitle`,
+                        `userEmail`,
+                        `totalQuestions`,
+                        `correctAnswers`,
+                        `incorrectAnswers`,
+                        `unanswered`,
+                        `percentage`,
+                        `attemptDate`
+                    )
+                    SELECT
+                        q.`id`,
+                        CASE
+                            WHEN (SELECT COUNT(*) FROM `courses` c WHERE c.`title` = q.`courseTitle`) = 1
+                            THEN (SELECT c.`id` FROM `courses` c WHERE c.`title` = q.`courseTitle`)
+                            ELSE NULL
+                        END,
+                        q.`courseTitle`,
+                        q.`userEmail`,
+                        q.`totalQuestions`,
+                        q.`correctAnswers`,
+                        q.`incorrectAnswers`,
+                        q.`unanswered`,
+                        q.`percentage`,
+                        q.`attemptDate`
+                    FROM `quiz_results` q
+                """)
+
+                val newQuizResultsCount = queryCount(db, "SELECT COUNT(*) FROM `quiz_results_new`")
+                check(oldQuizResultsCount == newQuizResultsCount) {
+                    "MIGRATION_9_10 quiz_results count mismatch: old=$oldQuizResultsCount, new=$newQuizResultsCount"
+                }
+
+                db.execSQL("DROP TABLE `quiz_results`")
+                db.execSQL("ALTER TABLE `quiz_results_new` RENAME TO `quiz_results`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_quiz_results_courseId` ON `quiz_results` (`courseId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_quiz_results_userEmail` ON `quiz_results` (`userEmail`)")
+
+                // 5. Rebuild announcements attaching nullable courseId FK ON DELETE SET NULL
+                val oldAnnouncementsCount = queryCount(db, "SELECT COUNT(*) FROM `announcements`")
+
+                db.execSQL("""
+                    CREATE TABLE `announcements_new` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `message` TEXT NOT NULL,
+                        `courseId` TEXT,
+                        `courseTitle` TEXT NOT NULL,
+                        `date` INTEGER NOT NULL,
+                        `isRead` INTEGER NOT NULL,
+                        FOREIGN KEY(`courseId`) REFERENCES `courses`(`id`) ON UPDATE CASCADE ON DELETE SET NULL
+                    )
+                """)
+
+                db.execSQL("""
+                    INSERT INTO `announcements_new` (
+                        `id`,
+                        `title`,
+                        `message`,
+                        `courseId`,
+                        `courseTitle`,
+                        `date`,
+                        `isRead`
+                    )
+                    SELECT
+                        a.`id`,
+                        a.`title`,
+                        a.`message`,
+                        CASE
+                            WHEN a.`courseId` IS NOT NULL
+                            THEN CASE
+                                WHEN a.`courseId` IN (SELECT c.`id` FROM `courses` c)
+                                THEN a.`courseId`
+                                ELSE NULL
+                            END
+                            WHEN (SELECT COUNT(*) FROM `courses` c WHERE c.`title` = a.`courseTitle`) = 1
+                            THEN (SELECT c.`id` FROM `courses` c WHERE c.`title` = a.`courseTitle`)
+                            ELSE NULL
+                        END,
+                        a.`courseTitle`,
+                        a.`date`,
+                        a.`isRead`
+                    FROM `announcements` a
+                """)
+
+                val newAnnouncementsCount = queryCount(db, "SELECT COUNT(*) FROM `announcements_new`")
+                check(oldAnnouncementsCount == newAnnouncementsCount) {
+                    "MIGRATION_9_10 announcements count mismatch: old=$oldAnnouncementsCount, new=$newAnnouncementsCount"
+                }
+
+                db.execSQL("DROP TABLE `announcements`")
+                db.execSQL("ALTER TABLE `announcements_new` RENAME TO `announcements`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_announcements_courseId` ON `announcements` (`courseId`)")
+
+                // 6. Verify referential integrity across all tables
+                db.query("PRAGMA foreign_key_check").use { cursor ->
+                    check(!cursor.moveToFirst()) {
+                        "MIGRATION_9_10 foreign_key_check failed for table=${cursor.getString(0)}"
+                    }
+                }
+            }
+        }
+
         private fun queryCount(db: SupportSQLiteDatabase, sql: String): Long {
             return db.query(sql).use { cursor ->
                 if (cursor.moveToFirst()) cursor.getLong(0) else 0L
@@ -321,7 +698,8 @@ abstract class LearnHubDatabase : RoomDatabase() {
                         MIGRATION_5_6,
                         MIGRATION_6_7,
                         MIGRATION_7_8,
-                        MIGRATION_8_9
+                        MIGRATION_8_9,
+                        MIGRATION_9_10
                     )
                     .build()
 

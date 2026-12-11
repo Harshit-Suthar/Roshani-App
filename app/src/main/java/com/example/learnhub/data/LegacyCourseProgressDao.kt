@@ -34,7 +34,7 @@ interface LegacyCourseProgressDao {
 
     @Query("""
         UPDATE legacy_course_progress
-        SET claimedByUserEmail = :userEmail,
+        SET claimedByUserEmail = LOWER(TRIM(:userEmail)),
             resolutionStatus = 'CLAIMED',
             resolvedAt = :resolvedAt
         WHERE id = :id

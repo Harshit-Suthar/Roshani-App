@@ -8,19 +8,25 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface QuizResultDao {
 
-    // Save a new quiz attempt
     @Insert
-    suspend fun insertQuizResult(result: QuizResultEntity)
+    suspend fun insertQuizResultInternal(result: QuizResultEntity)
 
-    // Retrieve quiz attempts for a particular course and user
+    // Save a new quiz attempt
+    suspend fun insertQuizResult(result: QuizResultEntity) {
+        insertQuizResultInternal(
+            result.copy(userEmail = result.userEmail.trim().lowercase())
+        )
+    }
+
+    // Retrieve quiz attempts for a particular course ID and user
     @Query("""
         SELECT * FROM quiz_results
-        WHERE courseTitle = :courseTitle
-        AND LOWER(userEmail) = LOWER(:userEmail)
+        WHERE courseId = :courseId
+        AND LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
         ORDER BY attemptDate DESC
     """)
     fun getResultsForCourse(
-        courseTitle: String,
+        courseId: String,
         userEmail: String
     ): Flow<List<QuizResultEntity>>
 

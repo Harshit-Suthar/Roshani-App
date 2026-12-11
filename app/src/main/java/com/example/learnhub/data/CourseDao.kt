@@ -1,18 +1,16 @@
-
 package com.example.learnhub.data
 
 import androidx.room.Dao
+import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
-import androidx.room.Delete
 import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface CourseDao {
 
-    // Add a course to the database
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCourse(course: CourseEntity)
 
@@ -27,7 +25,27 @@ interface CourseDao {
     """)
     fun getAllCourses(): Flow<List<CourseEntity>>
 
-    // Delete a course
+    @Query("""
+        SELECT * FROM courses
+        WHERE id = :courseId
+        LIMIT 1
+    """)
+    suspend fun getCourseByIdOnce(courseId: String): CourseEntity?
+
+    @Query("""
+        SELECT * FROM courses
+        WHERE title = :title
+        ORDER BY isArchived ASC, id ASC
+        LIMIT 1
+    """)
+    suspend fun getCourseByTitleOnce(title: String): CourseEntity?
+
+    @Query("""
+        SELECT COUNT(*) FROM courses
+        WHERE title = :title
+    """)
+    suspend fun countCoursesByTitle(title: String): Int
+
     @Delete
     suspend fun deleteCourse(course: CourseEntity)
 
@@ -58,14 +76,16 @@ interface CourseDao {
 
     @Query("""
         UPDATE courses
-        SET instructor = :instructor,
+        SET title = :title,
+            instructor = :instructor,
             description = :description,
             duration = :duration,
             category = :category
-        WHERE title = :oldTitle
+        WHERE id = :courseId
     """)
-    suspend fun updateCourseDetails(
-        oldTitle: String,
+    suspend fun updateCourseDetailsById(
+        courseId: String,
+        title: String,
         instructor: String,
         description: String,
         duration: String,
@@ -74,33 +94,41 @@ interface CourseDao {
 
     @Query("""
         DELETE FROM lesson_progress
-        WHERE courseTitle = :courseTitle
+        WHERE courseId = :courseId
     """)
-    suspend fun deleteLessonProgressForCourse(courseTitle: String)
+    suspend fun deleteLessonProgressForCourse(courseId: String)
 
     @Query("""
         DELETE FROM quiz_results
-        WHERE courseTitle = :courseTitle
+        WHERE courseId = :courseId
     """)
-    suspend fun deleteQuizResultsForCourse(courseTitle: String)
-
-    @Query("""
-        DELETE FROM courses
-        WHERE title = :courseTitle
-    """)
-    suspend fun deleteCourseByTitle(courseTitle: String)
+    suspend fun deleteQuizResultsForCourse(courseId: String)
 
     @Query("""
         DELETE FROM enrollments
-        WHERE courseTitle = :courseTitle
+        WHERE courseId = :courseId
     """)
-    suspend fun deleteEnrollmentsForCourse(courseTitle: String)
+    suspend fun deleteEnrollmentsForCourse(courseId: String)
+
+    @Query("""
+        UPDATE announcements
+        SET courseId = NULL
+        WHERE courseId = :courseId
+    """)
+    suspend fun clearAnnouncementCourseIds(courseId: String)
+
+    @Query("""
+        DELETE FROM courses
+        WHERE id = :courseId
+    """)
+    suspend fun deleteCourseById(courseId: String)
 
     @Transaction
-    suspend fun deleteCourseAndRelatedData(courseTitle: String) {
-        deleteLessonProgressForCourse(courseTitle)
-        deleteQuizResultsForCourse(courseTitle)
-        deleteEnrollmentsForCourse(courseTitle)
-        deleteCourseByTitle(courseTitle)
+    suspend fun deleteCourseAndRelatedData(courseId: String) {
+        deleteLessonProgressForCourse(courseId)
+        deleteQuizResultsForCourse(courseId)
+        deleteEnrollmentsForCourse(courseId)
+        clearAnnouncementCourseIds(courseId)
+        deleteCourseById(courseId)
     }
 }

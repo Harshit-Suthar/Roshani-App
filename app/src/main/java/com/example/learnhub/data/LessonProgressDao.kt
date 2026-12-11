@@ -1,45 +1,118 @@
-
 package com.example.learnhub.data
 
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface LessonProgressDao {
 
-    // Save a completed lesson
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun markLessonCompleted(progress: LessonProgressEntity)
+    suspend fun markLessonCompletedInternal(progress: LessonProgressEntity)
 
-    // Get all completed lesson IDs for a particular course
     @Query("""
-        SELECT lessonId
+        SELECT * FROM lesson_progress
+        WHERE LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+        AND courseId = :courseId
+        AND lessonId = :lessonId
+        ORDER BY
+            CASE WHEN userEmail = LOWER(TRIM(:userEmail)) THEN 0 ELSE 1 END ASC,
+            completed DESC,
+            userEmail ASC
+    """)
+    suspend fun getLessonProgressForUserCourseAndLessonOnce(
+        userEmail: String,
+        courseId: String,
+        lessonId: Int
+    ): List<LessonProgressEntity>
+
+    @Query("""
+        UPDATE lesson_progress
+        SET userEmail = :newUserEmail,
+            lessonTitle = :lessonTitle,
+            completed = :completed
+        WHERE userEmail = :existingUserEmail
+        AND courseId = :courseId
+        AND lessonId = :lessonId
+    """)
+    suspend fun updateLessonProgressRecord(
+        existingUserEmail: String,
+        courseId: String,
+        lessonId: Int,
+        newUserEmail: String,
+        lessonTitle: String,
+        completed: Boolean
+    )
+
+    // Save a completed lesson for a user and course without duplicating mixed-case legacy rows
+    @Transaction
+    suspend fun markLessonCompleted(progress: LessonProgressEntity) {
+        val normalizedEmail = progress.userEmail.trim().lowercase()
+        val existing = getLessonProgressForUserCourseAndLessonOnce(
+            userEmail = normalizedEmail,
+            courseId = progress.courseId,
+            lessonId = progress.lessonId
+        )
+        if (existing.isEmpty()) {
+            markLessonCompletedInternal(progress.copy(userEmail = normalizedEmail))
+        } else {
+            val target = existing.first()
+            val targetEmail = if (existing.any { it.userEmail == normalizedEmail }) {
+                target.userEmail
+            } else {
+                normalizedEmail
+            }
+            val mergedCompleted = progress.completed || existing.any { it.completed }
+            updateLessonProgressRecord(
+                existingUserEmail = target.userEmail,
+                courseId = progress.courseId,
+                lessonId = progress.lessonId,
+                newUserEmail = targetEmail,
+                lessonTitle = progress.lessonTitle,
+                completed = mergedCompleted
+            )
+        }
+    }
+
+    // Get all completed lesson IDs for a particular user and course
+    @Query("""
+        SELECT DISTINCT lessonId
         FROM lesson_progress
-        WHERE courseTitle = :courseTitle
+        WHERE LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+        AND courseId = :courseId
         AND completed = 1
     """)
-    fun getCompletedLessonIds(courseTitle: String): Flow<List<Int>>
+    fun getCompletedLessonIds(
+        userEmail: String,
+        courseId: String
+    ): Flow<List<Int>>
 
     // Mark a lesson as incomplete
     @Query("""
         DELETE FROM lesson_progress
-        WHERE courseTitle = :courseTitle
+        WHERE LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+        AND courseId = :courseId
         AND lessonId = :lessonId
     """)
     suspend fun markLessonIncomplete(
-        courseTitle: String,
+        userEmail: String,
+        courseId: String,
         lessonId: Int
     )
 
-    // Count completed lessons in a particular course
+    // Count completed lessons for a particular user and course
     @Query("""
-        SELECT COUNT(*)
+        SELECT COUNT(DISTINCT lessonId)
         FROM lesson_progress
-        WHERE courseTitle = :courseTitle
+        WHERE LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+        AND courseId = :courseId
         AND completed = 1
     """)
-    fun getCompletedCount(courseTitle: String): Flow<Int>
+    fun getCompletedCount(
+        userEmail: String,
+        courseId: String
+    ): Flow<Int>
 }

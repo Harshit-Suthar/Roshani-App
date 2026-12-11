@@ -12,8 +12,10 @@ import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import com.example.learnhub.data.AnnouncementDao
 import com.example.learnhub.data.AnnouncementEntity
 import com.example.learnhub.data.QuizResultEntity
+import com.example.learnhub.data.CourseDao
 import com.example.learnhub.data.CourseEntity
 import com.example.learnhub.data.EnrollmentEntity
 import com.example.learnhub.data.LearnHubDatabase
@@ -60,6 +62,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 
 data class Course(
+    val id: String = "",
     val title: String,
     val instructor: String,
     val progress: Float = 0f,
@@ -201,6 +204,8 @@ private val dashboardTabs = listOf(
 
 @Composable
 fun DashboardScreen(
+    courses: List<Course> = emptyList(),
+    isLoading: Boolean = false,
     onBrowseCourses: () -> Unit = {},
     onMyLearning: () -> Unit = {},
     onOpenProfile: () -> Unit = {},
@@ -216,8 +221,8 @@ fun DashboardScreen(
     var searchText by remember { mutableStateOf("") }
     var selectedTab by remember { mutableIntStateOf(0) }
 
-    val filteredCourses = remember(searchText) {
-        sampleCourses.filter {
+    val filteredCourses = remember(courses, searchText) {
+        courses.filter {
             it.title.contains(searchText, ignoreCase = true)
         }
     }
@@ -330,7 +335,7 @@ fun DashboardScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "${sampleCourses.size} Subjects • Ready to learn",
+                        text = "${courses.size} Subjects • Ready to learn",
                         style = MaterialTheme.typography.bodySmall,
                         color = IceSky
                     )
@@ -523,7 +528,7 @@ fun DashboardScreen(
                     border = BorderStroke(1.dp, OutlineBorder)
                 ) {
                     Text(
-                        text = "No matching courses found.",
+                        text = if (isLoading) "Loading courses..." else "No matching courses found.",
                         color = TextSecondary,
                         modifier = Modifier.padding(18.dp)
                     )
@@ -534,7 +539,7 @@ fun DashboardScreen(
                 ) {
                     items(
                         items = filteredCourses,
-                        key = { it.title },
+                        key = { it.id.ifBlank { "${it.title}_${it.instructor}" } },
                         contentType = { "dashboard_course" }
                     ) { course ->
                         Surface(
@@ -696,7 +701,7 @@ fun LearnHubApp(
     }
 
     var currentUserEmail by remember {
-        mutableStateOf(initialUserEmail)
+        mutableStateOf(normalizeEmail(initialUserEmail))
     }
 
     var selectedCourse by remember {
@@ -753,171 +758,8 @@ fun LearnHubApp(
     val userDao = database.userDao()
     val announcementDao = database.announcementDao()
 
-    LaunchedEffect(Unit) {
-        val samplesInitialized = withContext(Dispatchers.IO) {
-            val preferences = context.getSharedPreferences(
-                "learnhub_preferences",
-                Context.MODE_PRIVATE
-            )
-            preferences.getBoolean(
-                "sample_courses_initialized",
-                false
-            )
-        }
-
-        if (!samplesInitialized) {
-            sampleCourses.forEach { course ->
-                courseDao.insertCourseIfNotExists(
-                    CourseEntity(
-                        title = course.title,
-                        instructor = course.instructor,
-                        description = course.description,
-                        duration = course.duration,
-                        category = course.category
-                    )
-                )
-            }
-
-            withContext(Dispatchers.IO) {
-                context.getSharedPreferences(
-                    "learnhub_preferences",
-                    Context.MODE_PRIVATE
-                ).edit()
-                    .putBoolean("sample_courses_initialized", true)
-                    .apply()
-            }
-        }
-    }
-
-    val selectedCourseTitle = selectedCourse?.title ?: ""
-
-    val userProfileFlow = remember(userDao, currentUserEmail) {
-        if (currentUserEmail.isBlank()) {
-            flowOf(null)
-        } else {
-            userDao.getUserByEmail(currentUserEmail)
-        }
-    }
-
-    val allUsersFlow = remember(userDao) {
-        userDao.getAllUsers()
-    }
-
-    val announcementsFlow = remember(announcementDao) {
-        announcementDao.getAllAnnouncements()
-    }
-
-    val enrolledEntitiesFlow = remember(courseDao) {
-        courseDao.getAllCourses()
-    }
-
-    val allCoursesForManagementFlow = remember(courseDao) {
-        courseDao.getAllCoursesForManagement()
-    }
-
-    val userEnrollmentsFlow = remember(enrollmentDao, currentUserEmail) {
-        if (currentUserEmail.isBlank()) {
-            flowOf(emptyList())
-        } else {
-            enrollmentDao.getEnrollmentsForUser(currentUserEmail)
-        }
-    }
-
-    val quizHistoryFlow = remember(quizResultDao, selectedCourseTitle, currentUserEmail) {
-        if (selectedCourseTitle.isBlank() || currentUserEmail.isBlank()) {
-            flowOf(emptyList())
-        } else {
-            quizResultDao.getResultsForCourse(selectedCourseTitle, currentUserEmail)
-        }
-    }
-
-    val completedLessonIdsFlow = remember(lessonProgressDao, selectedCourseTitle) {
-        if (selectedCourseTitle.isBlank()) {
-            flowOf(emptyList())
-        } else {
-            lessonProgressDao.getCompletedLessonIds(selectedCourseTitle)
-        }
-    }
-
-    val userProfile by userProfileFlow
-        .collectAsStateWithLifecycle(initialValue = null)
-
-    val allUsers by allUsersFlow
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-
-    val announcements by announcementsFlow
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-
-    val unreadAnnouncementCount = remember(announcements) {
-        announcements.count { !it.isRead }
-    }
-
-    val scope = rememberCoroutineScope()
-
-    // Retrieve enrolled courses from the database
-    val enrolledEntities by enrolledEntitiesFlow
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-
-    val allCoursesForManagement by allCoursesForManagementFlow
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-
-    val enrolledCourses = remember(enrolledEntities) {
-        enrolledEntities.map { entity ->
-            Course(
-                title = entity.title,
-                instructor = entity.instructor,
-                description = entity.description,
-                duration = entity.duration,
-                category = entity.category
-            )
-        }
-    }
-
-    val enrolledTitles = remember(enrolledCourses) {
-        enrolledCourses.map { it.title }.toSet()
-    }
-
-    // Retrieve enrollments belonging to the logged-in user
-    val userEnrollments by userEnrollmentsFlow
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-
-    // Extract course titles from the user's enrollments
-    val enrolledCourseTitles = remember(userEnrollments) {
-        userEnrollments.map { it.courseTitle }.toSet()
-    }
-
-    // Build the My Learning list using the user's enrollments
-    val myLearningCourses = remember(userEnrollments, enrolledEntities) {
-        userEnrollments.mapNotNull { enrollment ->
-
-            val courseEntity = enrolledEntities.firstOrNull {
-                it.title == enrollment.courseTitle
-            }
-
-            courseEntity?.let {
-                Course(
-                    title = it.title,
-                    instructor = it.instructor,
-                    description = it.description,
-                    duration = it.duration,
-                    category = it.category,
-                    progress = enrollment.progress
-                )
-            } ?: sampleCourses.firstOrNull {
-                it.title == enrollment.courseTitle
-            }?.copy(progress = enrollment.progress)
-        }
-    }
-
-    // Retrieve completed lessons for the selected course
-    val quizHistory by quizHistoryFlow
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-
-    val completedLessonIds by completedLessonIdsFlow
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-
-    val completedLessons = remember(completedLessonIds) {
-        completedLessonIds.toSet()
+    var isSampleDataReady by remember {
+        mutableStateOf(false)
     }
 
     LaunchedEffect(Unit) {
@@ -937,54 +779,148 @@ fun LearnHubApp(
         // Register Android notification channel
         NotificationHelper.createNotificationChannel(context)
 
-        val samplesInitialized = withContext(Dispatchers.IO) {
-            val preferences = context.getSharedPreferences(
-                "learnhub_preferences",
-                Context.MODE_PRIVATE
+        // Seed sample courses first so sample announcements link to the Android course UUID
+        try {
+            seedSampleDataIfNeeded(
+                context = context,
+                courseDao = courseDao,
+                announcementDao = announcementDao
             )
-            preferences.getBoolean(
-                "sample_announcements_initialized",
-                false
+        } finally {
+            isSampleDataReady = true
+        }
+    }
+
+    val normalizedUserEmail = remember(currentUserEmail) {
+        normalizeEmail(currentUserEmail)
+    }
+
+    val userProfileFlow = remember(userDao, normalizedUserEmail) {
+        if (normalizedUserEmail.isBlank()) {
+            flowOf(null)
+        } else {
+            userDao.getUserByEmail(normalizedUserEmail)
+        }
+    }
+
+    val allUsersFlow = remember(userDao) {
+        userDao.getAllUsers()
+    }
+
+    val announcementsFlow = remember(announcementDao) {
+        announcementDao.getAllAnnouncements()
+    }
+
+    val activeCoursesFlow = remember(courseDao) {
+        courseDao.getAllCourses()
+    }
+
+    val allCoursesForManagementFlow = remember(courseDao) {
+        courseDao.getAllCoursesForManagement()
+    }
+
+    val userEnrollmentsFlow = remember(enrollmentDao, normalizedUserEmail) {
+        if (normalizedUserEmail.isBlank()) {
+            flowOf(emptyList())
+        } else {
+            enrollmentDao.getEnrollmentsForUser(normalizedUserEmail)
+        }
+    }
+
+    val activeCourseEntities by activeCoursesFlow
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val activeCourses = remember(activeCourseEntities) {
+        activeCourseEntities.map { entity ->
+            Course(
+                id = entity.id,
+                title = entity.title,
+                instructor = entity.instructor,
+                description = entity.description,
+                duration = entity.duration,
+                category = entity.category
             )
         }
+    }
 
-        if (!samplesInitialized) {
+    val allCoursesForManagement by allCoursesForManagementFlow
+        .collectAsStateWithLifecycle(initialValue = emptyList())
 
-            announcementDao.insertAnnouncement(
-                AnnouncementEntity(
-                    title = "Welcome to Roshani Technologies",
-                    message = "Welcome! Start exploring courses and improve your programming skills."
+    // Retrieve enrollments belonging to the logged-in user
+    val userEnrollments by userEnrollmentsFlow
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val selectedCourseId = remember(selectedCourse, userEnrollments, allCoursesForManagement) {
+        val current = selectedCourse ?: return@remember ""
+        resolveSelectedCourseId(current, userEnrollments, allCoursesForManagement)
+    }
+
+    val quizHistoryFlow = remember(quizResultDao, selectedCourseId, normalizedUserEmail) {
+        if (selectedCourseId.isBlank() || normalizedUserEmail.isBlank()) {
+            flowOf(emptyList())
+        } else {
+            quizResultDao.getResultsForCourse(selectedCourseId, normalizedUserEmail)
+        }
+    }
+
+    val completedLessonIdsFlow = remember(lessonProgressDao, selectedCourseId, normalizedUserEmail) {
+        if (selectedCourseId.isBlank() || normalizedUserEmail.isBlank()) {
+            flowOf(emptyList())
+        } else {
+            lessonProgressDao.getCompletedLessonIds(normalizedUserEmail, selectedCourseId)
+        }
+    }
+
+    val userProfile by userProfileFlow
+        .collectAsStateWithLifecycle(initialValue = null)
+
+    val allUsers by allUsersFlow
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val announcements by announcementsFlow
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val unreadAnnouncementCount = remember(announcements) {
+        announcements.count { !it.isRead }
+    }
+
+    val scope = rememberCoroutineScope()
+
+    // Extract course IDs from the user's actual enrollments
+    val enrolledCourseIds = remember(userEnrollments) {
+        userEnrollments.map { it.courseId }.toSet()
+    }
+
+    // Build the My Learning list using the user's enrollments
+    val myLearningCourses = remember(userEnrollments, allCoursesForManagement) {
+        userEnrollments.mapNotNull { enrollment ->
+            val courseEntity = allCoursesForManagement.firstOrNull {
+                it.id == enrollment.courseId
+            }
+
+            courseEntity?.let {
+                Course(
+                    id = it.id,
+                    title = it.title,
+                    instructor = it.instructor,
+                    description = it.description,
+                    duration = it.duration,
+                    category = it.category,
+                    progress = enrollment.progress
                 )
-            )
-
-            announcementDao.insertAnnouncement(
-                AnnouncementEntity(
-                    title = "New Android Lesson Available",
-                    message = "A new Android development lesson is now available.",
-                    courseTitle = "Android Development"
-                )
-            )
-
-            announcementDao.insertAnnouncement(
-                AnnouncementEntity(
-                    title = "Quiz Reminder",
-                    message = "Test your knowledge by completing the Android development quiz.",
-                    courseTitle = "Android Development"
-                )
-            )
-
-            withContext(Dispatchers.IO) {
-                context.getSharedPreferences(
-                    "learnhub_preferences",
-                    Context.MODE_PRIVATE
-                ).edit()
-                    .putBoolean(
-                        "sample_announcements_initialized",
-                        true
-                    )
-                    .apply()
             }
         }
+    }
+
+    // Retrieve completed lessons for the selected course
+    val quizHistory by quizHistoryFlow
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val completedLessonIds by completedLessonIdsFlow
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val completedLessons = remember(completedLessonIds) {
+        completedLessonIds.toSet()
     }
 
     when (currentScreen) {
@@ -1141,6 +1077,8 @@ fun LearnHubApp(
 
         "dashboard" -> {
             DashboardScreen(
+                courses = activeCourses,
+                isLoading = !isSampleDataReady && activeCourses.isEmpty(),
                 onBrowseCourses = {
                     currentScreen = "catalogue"
                 },
@@ -1195,9 +1133,20 @@ fun LearnHubApp(
 
         "catalogue" -> {
             CourseCatalogueScreen(
-                enrolledTitles = enrolledTitles,
+                courses = activeCourses,
+                enrolledCourseIds = enrolledCourseIds,
+                isLoading = !isSampleDataReady && activeCourses.isEmpty(),
                 onCourseSelected = { course ->
-                    selectedCourse = course
+                    val resolvedId = resolveSelectedCourseId(
+                        course = course,
+                        userEnrollments = userEnrollments,
+                        allCourses = allCoursesForManagement
+                    )
+                    selectedCourse = if (resolvedId.isNotBlank()) {
+                        course.copy(id = resolvedId)
+                    } else {
+                        course
+                    }
                     currentScreen = "details"
                 },
                 onBack = {
@@ -1208,28 +1157,42 @@ fun LearnHubApp(
 
         "details" -> {
             selectedCourse?.let { course ->
+                val effectiveCourse = if (course.id.isBlank() && selectedCourseId.isNotBlank()) {
+                    course.copy(id = selectedCourseId)
+                } else {
+                    course
+                }
 
                 CourseDetailsScreen(
-                    course = course,
+                    course = effectiveCourse,
 
-                    isEnrolled = enrolledCourseTitles.contains(course.title),
+                    isEnrolled = selectedCourseId.isNotBlank() &&
+                        enrolledCourseIds.contains(selectedCourseId),
 
                     onEnroll = {
                         scope.launch {
+                            val targetCourseId = resolveOrInsertCourseId(courseDao, effectiveCourse)
+                            selectedCourse = effectiveCourse.copy(id = targetCourseId)
 
-                            enrollmentDao.insertEnrollment(
-                                EnrollmentEntity(
-                                    userEmail = currentUserEmail,
-                                    courseTitle = course.title
+                            if (!enrollmentDao.isEnrolledOnce(normalizedUserEmail, targetCourseId)) {
+                                enrollmentDao.insertEnrollment(
+                                    EnrollmentEntity(
+                                        userEmail = normalizedUserEmail,
+                                        courseId = targetCourseId
+                                    )
                                 )
-                            )
+                            }
 
                             currentScreen = "learning"
                         }
                     },
 
                     onStartLearning = {
-                        currentScreen = "lessons"
+                        scope.launch {
+                            val targetCourseId = resolveOrInsertCourseId(courseDao, effectiveCourse)
+                            selectedCourse = effectiveCourse.copy(id = targetCourseId)
+                            currentScreen = "lessons"
+                        }
                     },
 
                     onBack = {
@@ -1290,11 +1253,19 @@ fun LearnHubApp(
                         selectedCourse?.let { course ->
 
                             scope.launch {
+                                val effectiveCourse = if (course.id.isBlank() && selectedCourseId.isNotBlank()) {
+                                    course.copy(id = selectedCourseId)
+                                } else {
+                                    course
+                                }
+                                val targetCourseId = resolveOrInsertCourseId(courseDao, effectiveCourse)
+                                selectedCourse = effectiveCourse.copy(id = targetCourseId)
 
                                 // Step 1: Save the completed lesson
                                 lessonProgressDao.markLessonCompleted(
                                     LessonProgressEntity(
-                                        courseTitle = course.title,
+                                        userEmail = normalizedUserEmail,
+                                        courseId = targetCourseId,
                                         lessonId = lesson.id,
                                         lessonTitle = lesson.title,
                                         completed = true
@@ -1320,8 +1291,8 @@ fun LearnHubApp(
 
                                 // Step 5: Save the new progress in the enrollments table
                                 enrollmentDao.updateEnrollmentProgress(
-                                    userEmail = currentUserEmail,
-                                    courseTitle = course.title,
+                                    userEmail = normalizedUserEmail,
+                                    courseId = targetCourseId,
                                     newProgress = newProgress
                                 )
 
@@ -1357,11 +1328,19 @@ fun LearnHubApp(
                     selectedCourse?.let { course ->
 
                         scope.launch {
+                            val effectiveCourse = if (course.id.isBlank() && selectedCourseId.isNotBlank()) {
+                                course.copy(id = selectedCourseId)
+                            } else {
+                                course
+                            }
+                            val targetCourseId = resolveOrInsertCourseId(courseDao, effectiveCourse)
+                            selectedCourse = effectiveCourse.copy(id = targetCourseId)
 
                             quizResultDao.insertQuizResult(
                                 QuizResultEntity(
-                                    courseTitle = course.title,
-                                    userEmail = currentUserEmail,
+                                    courseId = targetCourseId,
+                                    courseTitle = effectiveCourse.title,
+                                    userEmail = normalizedUserEmail,
                                     totalQuestions = calculatedResult.totalQuestions,
                                     correctAnswers = calculatedResult.correctAnswers,
                                     incorrectAnswers = calculatedResult.incorrectAnswers,
@@ -1500,12 +1479,22 @@ fun LearnHubApp(
                 onPublish = { title, message, courseTitle ->
 
                     scope.launch {
+                        val trimmedCourseTitle = courseTitle.trim()
+                        val resolvedCourseId = if (
+                            trimmedCourseTitle.isNotBlank() &&
+                            courseDao.countCoursesByTitle(trimmedCourseTitle) == 1
+                        ) {
+                            courseDao.getCourseByTitleOnce(trimmedCourseTitle)?.id
+                        } else {
+                            null
+                        }
 
                         announcementDao.insertAnnouncement(
                             AnnouncementEntity(
                                 title = title,
                                 message = message,
-                                courseTitle = courseTitle
+                                courseId = resolvedCourseId,
+                                courseTitle = trimmedCourseTitle
                             )
                         )
 
@@ -1570,10 +1559,11 @@ fun LearnHubApp(
                         }
                     },
 
-                    onUpdateCourse = { oldTitle, instructor, description, duration, category ->
+                    onUpdateCourse = { courseId, title, instructor, description, duration, category ->
                         scope.launch {
-                            courseDao.updateCourseDetails(
-                                oldTitle = oldTitle,
+                            courseDao.updateCourseDetailsById(
+                                courseId = courseId,
+                                title = title,
                                 instructor = instructor,
                                 description = description,
                                 duration = duration,
@@ -1582,11 +1572,15 @@ fun LearnHubApp(
                         }
                     },
 
-                    onDeleteCourse = { course ->
+                    onArchiveCourse = { course ->
                         scope.launch {
-                            courseDao.deleteCourseAndRelatedData(
-                                courseTitle = course.title
-                            )
+                            courseDao.archiveCourse(course.id)
+                        }
+                    },
+
+                    onRestoreCourse = { course ->
+                        scope.launch {
+                            courseDao.restoreCourse(course.id)
                         }
                     },
 
@@ -1938,16 +1932,18 @@ fun RegisterScreen(
 
 @Composable
 fun CourseCatalogueScreen(
+    courses: List<Course> = emptyList(),
+    enrolledCourseIds: Set<String> = emptySet(),
+    isLoading: Boolean = false,
     onCourseSelected: (Course) -> Unit,
-    onBack: () -> Unit,
-    enrolledTitles: Set<String> = emptySet()
+    onBack: () -> Unit
 ) {
     var searchText by remember {
         mutableStateOf("")
     }
 
-    val filteredCourses = remember(searchText) {
-        sampleCourses.filter {
+    val filteredCourses = remember(courses, searchText) {
+        courses.filter {
             it.title.contains(searchText, ignoreCase = true) ||
                     it.category.contains(searchText, ignoreCase = true)
         }
@@ -1983,7 +1979,30 @@ fun CourseCatalogueScreen(
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
         ) {
-            if (filteredCourses.isEmpty()) {
+            if (isLoading && filteredCourses.isEmpty()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = PureWhite,
+                    border = BorderStroke(1.dp, OutlineBorder)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = RoyalNavy
+                        )
+                        Text(
+                            text = "Loading courses...",
+                            color = TextSecondary
+                        )
+                    }
+                }
+            } else if (filteredCourses.isEmpty()) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -2005,7 +2024,7 @@ fun CourseCatalogueScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         rowCourses.forEach { course ->
-                            val isEnrolled = course.title in enrolledTitles
+                            val isEnrolled = course.id.isNotBlank() && course.id in enrolledCourseIds
                             Box(modifier = Modifier.weight(1f)) {
                                 Surface(
                                     modifier = Modifier
@@ -2601,4 +2620,140 @@ fun VideoLessonScreen(
             Text("MARK LESSON AS COMPLETED", fontWeight = FontWeight.Bold)
         }
     }
+}
+
+internal fun normalizeEmail(email: String): String = email.trim().lowercase()
+
+internal fun resolveSelectedCourseId(
+    course: Course,
+    userEnrollments: List<EnrollmentEntity>,
+    allCourses: List<CourseEntity>
+): String {
+    if (course.id.isNotBlank()) {
+        return course.id
+    }
+    val enrolledIds = userEnrollments.map { it.courseId }.toSet()
+    return allCourses.firstOrNull { it.title == course.title && it.id in enrolledIds }?.id
+        ?: allCourses.firstOrNull { it.title == course.title }?.id
+        ?: ""
+}
+
+internal suspend fun seedSampleDataIfNeeded(
+    context: Context,
+    courseDao: CourseDao,
+    announcementDao: AnnouncementDao,
+    preferencesName: String = "learnhub_preferences"
+) {
+    val preferences = withContext(Dispatchers.IO) {
+        context.getSharedPreferences(
+            preferencesName,
+            Context.MODE_PRIVATE
+        )
+    }
+
+    val coursesInitialized = withContext(Dispatchers.IO) {
+        preferences.getBoolean("sample_courses_initialized", false)
+    }
+
+    if (!coursesInitialized) {
+        sampleCourses.forEach { course ->
+            if (courseDao.getCourseByTitleOnce(course.title) == null) {
+                courseDao.insertCourse(
+                    CourseEntity(
+                        title = course.title,
+                        instructor = course.instructor,
+                        description = course.description,
+                        duration = course.duration,
+                        category = course.category
+                    )
+                )
+            }
+        }
+
+        withContext(Dispatchers.IO) {
+            preferences.edit()
+                .putBoolean("sample_courses_initialized", true)
+                .apply()
+        }
+    }
+
+    val announcementsInitialized = withContext(Dispatchers.IO) {
+        preferences.getBoolean("sample_announcements_initialized", false)
+    }
+
+    if (!announcementsInitialized) {
+        val androidCourseId = if (courseDao.countCoursesByTitle("Android Development") == 1) {
+            courseDao.getCourseByTitleOnce("Android Development")?.id
+        } else {
+            null
+        }
+
+        announcementDao.insertAnnouncement(
+            AnnouncementEntity(
+                title = "Welcome to Roshani Technologies",
+                message = "Welcome! Start exploring courses and improve your programming skills."
+            )
+        )
+
+        announcementDao.insertAnnouncement(
+            AnnouncementEntity(
+                title = "New Android Lesson Available",
+                message = "A new Android development lesson is now available.",
+                courseId = androidCourseId,
+                courseTitle = "Android Development"
+            )
+        )
+
+        announcementDao.insertAnnouncement(
+            AnnouncementEntity(
+                title = "Quiz Reminder",
+                message = "Test your knowledge by completing the Android development quiz.",
+                courseId = androidCourseId,
+                courseTitle = "Android Development"
+            )
+        )
+
+        withContext(Dispatchers.IO) {
+            preferences.edit()
+                .putBoolean("sample_announcements_initialized", true)
+                .apply()
+        }
+    }
+}
+
+internal suspend fun resolveOrInsertCourseId(
+    courseDao: CourseDao,
+    course: Course
+): String {
+    if (course.id.isNotBlank()) {
+        val existing = courseDao.getCourseByIdOnce(course.id)
+        if (existing != null) {
+            return existing.id
+        }
+        val entity = CourseEntity(
+            id = course.id,
+            title = course.title,
+            instructor = course.instructor,
+            description = course.description,
+            duration = course.duration,
+            category = course.category
+        )
+        courseDao.insertCourse(entity)
+        return entity.id
+    }
+
+    val existingByTitle = courseDao.getCourseByTitleOnce(course.title)
+    if (existingByTitle != null) {
+        return existingByTitle.id
+    }
+
+    val newCourse = CourseEntity(
+        title = course.title,
+        instructor = course.instructor,
+        description = course.description,
+        duration = course.duration,
+        category = course.category
+    )
+    courseDao.insertCourse(newCourse)
+    return newCourse.id
 }

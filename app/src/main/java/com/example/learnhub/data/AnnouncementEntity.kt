@@ -1,12 +1,22 @@
 package com.example.learnhub.data
 
 import androidx.room.Entity
+import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Entity(
     tableName = "announcements",
-    indices = [Index(value = ["courseId"])]
+    indices = [Index(value = ["courseId"])],
+    foreignKeys = [
+        ForeignKey(
+            entity = CourseEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["courseId"],
+            onDelete = ForeignKey.SET_NULL,
+            onUpdate = ForeignKey.CASCADE
+        )
+    ]
 )
 data class AnnouncementEntity(
 

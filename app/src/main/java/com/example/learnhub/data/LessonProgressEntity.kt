@@ -2,14 +2,28 @@
 package com.example.learnhub.data
 
 import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
 
 @Entity(
     tableName = "lesson_progress",
-    primaryKeys = ["courseTitle", "lessonId"]
+    primaryKeys = ["userEmail", "courseId", "lessonId"],
+    indices = [Index(value = ["courseId"])],
+    foreignKeys = [
+        ForeignKey(
+            entity = CourseEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["courseId"],
+            onDelete = ForeignKey.RESTRICT,
+            onUpdate = ForeignKey.CASCADE
+        )
+    ]
 )
 data class LessonProgressEntity(
 
-    val courseTitle: String,
+    val userEmail: String,
+
+    val courseId: String,
 
     val lessonId: Int,
 
