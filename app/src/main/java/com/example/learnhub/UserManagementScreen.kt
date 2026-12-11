@@ -155,6 +155,7 @@ fun UserManagementScreen(
                                     listOf(
                                         "Student",
                                         "Instructor",
+                                        "Faculty",
                                         "Admin"
                                     ).forEach { role ->
                                         DropdownMenuItem(

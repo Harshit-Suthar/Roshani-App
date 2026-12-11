@@ -1,0 +1,455 @@
+package com.example.learnhub.auth
+
+import com.example.learnhub.data.SupabaseProfile
+import com.example.learnhub.data.SupabaseProfileRepository
+import com.example.learnhub.data.UserDao
+import com.example.learnhub.data.UserEntity
+import com.example.learnhub.normalizeEmail
+import com.example.learnhub.registerLocalUserProfile
+import com.example.learnhub.syncAuthenticatedUserProfile
+import io.github.jan.supabase.SupabaseClient
+import io.github.jan.supabase.auth.SignOutScope
+import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.auth.providers.builtin.Email
+import io.github.jan.supabase.auth.user.UserSession
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+sealed interface AuthResult {
+    data class Authenticated(
+        val supabaseUserId: String,
+        val email: String,
+        val userEntity: UserEntity
+    ) : AuthResult
+
+    data class LockedOut(
+        val remainingSeconds: Long,
+        val message: String
+    ) : AuthResult
+
+    data class Failure(
+        val message: String,
+        val remainingAttempts: Int? = null
+    ) : AuthResult
+}
+
+sealed interface SessionRefreshResult {
+    data class Refreshed(
+        val session: UserSession,
+        val keyVersion: String?,
+        val rotationCount: Int?
+    ) : SessionRefreshResult
+
+    data class Unauthenticated(val reason: String) : SessionRefreshResult
+    data class Error(val message: String) : SessionRefreshResult
+}
+
+interface AuthBackendGateway {
+    suspend fun signInWithEmail(email: String, password: String): Pair<String, String>
+    suspend fun signUpWithEmail(name: String, email: String, password: String): String?
+    suspend fun fetchCurrentProfile(): SupabaseProfile
+    suspend fun currentSession(): UserSession?
+    suspend fun loadSessionFromStorage(): Boolean
+    suspend fun refreshCurrentSession(): UserSession?
+    suspend fun signOut(global: Boolean)
+}
+
+class SupabaseAuthBackendGateway(
+    private val clientProvider: () -> SupabaseClient,
+    private val profileRepositoryProvider: () -> SupabaseProfileRepository = { SupabaseProfileRepository() }
+) : AuthBackendGateway {
+
+    override suspend fun signInWithEmail(email: String, password: String): Pair<String, String> {
+        val auth = clientProvider().auth
+        auth.signInWith(Email) {
+            this.email = email
+            this.password = password
+        }
+        val user = auth.currentUserOrNull()
+            ?: throw IllegalStateException("No authenticated Supabase user found.")
+        val userId = user.id.trim()
+        require(userId.isNotEmpty()) { "Authenticated Supabase user UUID is missing." }
+        val resolvedEmail = normalizeEmail(user.email?.takeIf { it.isNotBlank() } ?: email)
+        return userId to resolvedEmail
+    }
+
+    override suspend fun signUpWithEmail(name: String, email: String, password: String): String? {
+        val auth = clientProvider().auth
+        val result = auth.signUpWith(Email) {
+            this.email = email
+            this.password = password
+            data = buildJsonObject {
+                put("name", name.trim())
+            }
+        }
+        return (result?.id ?: auth.currentUserOrNull()?.id)?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    override suspend fun fetchCurrentProfile(): SupabaseProfile {
+        return profileRepositoryProvider().getCurrentUserProfile()
+    }
+
+    override suspend fun currentSession(): UserSession? {
+        return clientProvider().auth.currentSessionOrNull()
+    }
+
+    override suspend fun loadSessionFromStorage(): Boolean {
+        return clientProvider().auth.loadFromStorage()
+    }
+
+    override suspend fun refreshCurrentSession(): UserSession? {
+        val auth = clientProvider().auth
+        auth.refreshCurrentSession()
+        return auth.currentSessionOrNull()
+    }
+
+    override suspend fun signOut(global: Boolean) {
+        val auth = clientProvider().auth
+        auth.signOut(if (global) SignOutScope.GLOBAL else SignOutScope.LOCAL)
+    }
+}
+
+class LearnHubAuthRepository(
+    private val userDao: UserDao,
+    private val authGateway: AuthBackendGateway,
+    private val lockoutManager: BruteForceLockoutManager,
+    private val backendSecurityService: BackendAuthSecurityService,
+    private val encryptedSessionManager: EncryptedSessionManager? = null,
+    private val clock: () -> Long = { System.currentTimeMillis() }
+) {
+    private var activeBackendTokenRecordId: String? = null
+
+    suspend fun loginWithEmail(email: String, password: String): AuthResult {
+        val normalizedEmail = normalizeEmail(email)
+        if (!EmailOtpManager.isValidEmailFormat(normalizedEmail) || password.isBlank()) {
+            return AuthResult.Failure("Please enter a valid email and password.")
+        }
+
+        // 1. Client-side 15-minute brute-force lockout check
+        val localLockout = lockoutManager.check(ACTION_PASSWORD_LOGIN, normalizedEmail)
+        if (localLockout is LockoutCheckResult.Locked) {
+            return AuthResult.LockedOut(
+                remainingSeconds = localLockout.remainingSeconds,
+                message = localLockout.formatUserMessage()
+            )
+        }
+
+        // 2. Server-side 15-minute brute-force lockout check (when backend Edge Function is deployed)
+        val backendCheck = backendSecurityService.checkLoginGuard(
+            email = normalizedEmail,
+            action = "check",
+            actionType = ACTION_PASSWORD_LOGIN
+        )
+        if (backendCheck is BackendCallResult.Success && backendCheck.data.isLocked) {
+            return AuthResult.LockedOut(
+                remainingSeconds = backendCheck.data.remainingLockoutSeconds.coerceAtLeast(1L),
+                message = "Too many failed attempts. Account locked for 15 minutes."
+            )
+        } else if (backendCheck is BackendCallResult.Rejected && backendCheck.httpStatus == 429) {
+            return AuthResult.LockedOut(
+                remainingSeconds = 900L,
+                message = backendCheck.message
+            )
+        }
+
+        return try {
+            val (supabaseUserId, syncedEmail) = authGateway.signInWithEmail(normalizedEmail, password)
+            val cloudProfile = authGateway.fetchCurrentProfile()
+            val userEntity = syncAuthenticatedUserProfile(
+                userDao = userDao,
+                supabaseUserId = supabaseUserId,
+                email = syncedEmail,
+                cloudProfile = cloudProfile
+            )
+
+            // Reset brute-force counters on successful login
+            lockoutManager.recordSuccess(ACTION_PASSWORD_LOGIN, normalizedEmail)
+            backendSecurityService.checkLoginGuard(
+                email = normalizedEmail,
+                action = "record_success",
+                actionType = ACTION_PASSWORD_LOGIN
+            )
+
+            // Store AES-256-GCM encrypted token record on trusted backend
+            authGateway.currentSession()?.let { session ->
+                val stored = backendSecurityService.storeEncryptedToken(
+                    accessToken = session.accessToken,
+                    refreshToken = session.refreshToken,
+                    provider = "email"
+                )
+                if (stored is BackendCallResult.Success) {
+                    activeBackendTokenRecordId = stored.data.tokenRecordId
+                }
+            }
+
+            AuthResult.Authenticated(
+                supabaseUserId = supabaseUserId,
+                email = syncedEmail,
+                userEntity = userEntity
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            try {
+                authGateway.signOut(global = false)
+            } catch (_: Exception) {
+                // Ignore secondary cleanup error
+            }
+
+            val nextLocal = lockoutManager.recordFailure(ACTION_PASSWORD_LOGIN, normalizedEmail)
+            backendSecurityService.checkLoginGuard(
+                email = normalizedEmail,
+                action = "record_failure",
+                actionType = ACTION_PASSWORD_LOGIN
+            )
+
+            if (nextLocal is LockoutCheckResult.Locked) {
+                AuthResult.LockedOut(
+                    remainingSeconds = nextLocal.remainingSeconds,
+                    message = nextLocal.formatUserMessage()
+                )
+            } else {
+                val remaining = (nextLocal as? LockoutCheckResult.Allowed)?.remainingAttempts
+                AuthResult.Failure(
+                    message = formatAuthFailure(e, remaining),
+                    remainingAttempts = remaining
+                )
+            }
+        }
+    }
+
+    suspend fun registerWithEmail(name: String, email: String, password: String): Result<String?> {
+        val trimmedName = name.trim()
+        val normalizedEmail = normalizeEmail(email)
+        if (trimmedName.isBlank()) {
+            return Result.failure(IllegalArgumentException("Full name is required."))
+        }
+        if (!EmailOtpManager.isValidEmailFormat(normalizedEmail)) {
+            return Result.failure(IllegalArgumentException("Please enter a valid email address."))
+        }
+        if (password.length < 6) {
+            return Result.failure(IllegalArgumentException("Password must be at least 6 characters."))
+        }
+
+        return try {
+            val registeredId = authGateway.signUpWithEmail(trimmedName, normalizedEmail, password)
+            if (registeredId != null) {
+                registerLocalUserProfile(
+                    userDao = userDao,
+                    supabaseUserId = registeredId,
+                    name = trimmedName,
+                    email = normalizedEmail
+                )
+            }
+            Result.success(registeredId)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun completeExternalSessionSignIn(session: UserSession): AuthResult {
+        val supabaseUserId = session.user?.id?.trim().orEmpty()
+        if (supabaseUserId.isBlank()) {
+            return AuthResult.Failure("Authenticated session is missing Supabase user UUID.")
+        }
+        return try {
+            val cloudProfile = authGateway.fetchCurrentProfile()
+            val email = normalizeEmail(session.user?.email.orEmpty())
+            val userEntity = syncAuthenticatedUserProfile(
+                userDao = userDao,
+                supabaseUserId = supabaseUserId,
+                email = email,
+                cloudProfile = cloudProfile
+            )
+
+            val stored = backendSecurityService.storeEncryptedToken(
+                accessToken = session.accessToken,
+                refreshToken = session.refreshToken,
+                provider = "oauth_or_otp"
+            )
+            if (stored is BackendCallResult.Success) {
+                activeBackendTokenRecordId = stored.data.tokenRecordId
+            }
+
+            AuthResult.Authenticated(
+                supabaseUserId = supabaseUserId,
+                email = email,
+                userEntity = userEntity
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            try {
+                authGateway.signOut(global = false)
+            } catch (_: Exception) {
+            }
+            AuthResult.Failure("Profile synchronization failed: ${e.message ?: "Unknown error"}")
+        }
+    }
+
+    @OptIn(kotlin.time.ExperimentalTime::class)
+    suspend fun restoreSession(): AuthResult {
+        return try {
+            val loaded = authGateway.loadSessionFromStorage()
+            if (!loaded) {
+                return AuthResult.Failure("No saved session.")
+            }
+
+            var session = authGateway.currentSession()
+                ?: return AuthResult.Failure("Session storage empty.")
+
+            // Refresh token automatically if expired or within 60s of expiring
+            val expiresAtMs = session.expiresAt.toEpochMilliseconds()
+            if (expiresAtMs <= clock() + 60_000L) {
+                val refreshed = refreshSession()
+                if (refreshed is SessionRefreshResult.Refreshed) {
+                    session = refreshed.session
+                } else if (expiresAtMs <= clock()) {
+                    encryptedSessionManager?.deleteSession()
+                    return AuthResult.Failure("Session expired. Please login again.")
+                }
+            }
+
+            val userId = session.user?.id?.trim().orEmpty()
+            if (userId.isBlank()) {
+                return AuthResult.Failure("Saved session missing user identifier.")
+            }
+            val cloudProfile = authGateway.fetchCurrentProfile()
+            val email = normalizeEmail(session.user?.email.orEmpty())
+            val userEntity = syncAuthenticatedUserProfile(
+                userDao = userDao,
+                supabaseUserId = userId,
+                email = email,
+                cloudProfile = cloudProfile
+            )
+
+            AuthResult.Authenticated(
+                supabaseUserId = userId,
+                email = email,
+                userEntity = userEntity
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            AuthResult.Failure(e.message ?: "Unable to restore session.")
+        }
+    }
+
+    suspend fun refreshSession(): SessionRefreshResult {
+        val current = authGateway.currentSession()
+            ?: return SessionRefreshResult.Unauthenticated("No active session to refresh.")
+
+        return try {
+            val refreshed = authGateway.refreshCurrentSession()
+                ?: return SessionRefreshResult.Unauthenticated("Session refresh returned null.")
+
+            val rotatedMeta = encryptedSessionManager?.rotateStorageKeyAndReencrypt(refreshed)
+
+            val recordId = activeBackendTokenRecordId
+            if (!recordId.isNullOrBlank()) {
+                backendSecurityService.rotateEncryptedToken(
+                    accessToken = refreshed.accessToken,
+                    tokenRecordId = recordId,
+                    newRefreshToken = refreshed.refreshToken
+                )
+            }
+
+            SessionRefreshResult.Refreshed(
+                session = refreshed,
+                keyVersion = rotatedMeta?.keyVersion,
+                rotationCount = rotatedMeta?.rotationCount
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            SessionRefreshResult.Error(e.message ?: "Token refresh failed (using session ${current.tokenType}).")
+        }
+    }
+
+    suspend fun logout(): Result<Unit> {
+        var cloudWarning: Throwable? = null
+        try {
+            val session = authGateway.currentSession()
+            if (session != null) {
+                backendSecurityService.revokeEncryptedTokens(
+                    accessToken = session.accessToken,
+                    tokenRecordId = activeBackendTokenRecordId
+                )
+            }
+            authGateway.signOut(global = true)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            cloudWarning = e
+        } finally {
+            activeBackendTokenRecordId = null
+            encryptedSessionManager?.deleteSession()
+        }
+        return if (cloudWarning == null) Result.success(Unit) else Result.failure(cloudWarning)
+    }
+
+    suspend fun updateUserRole(
+        actorRole: String?,
+        targetUser: UserEntity,
+        newRole: String
+    ): Result<Unit> {
+        return try {
+            AuthRoles.requireRoleChangeAuthorized(actorRole = actorRole, newRole = newRole)
+            val normalizedNewRole = AuthRoles.normalizeRole(newRole)
+
+            // If target user has a Supabase UUID and an active session exists, enforce backend Admin check
+            val targetSupabaseId = targetUser.supabaseUserId?.trim().orEmpty()
+            val activeToken = authGateway.currentSession()?.accessToken
+            if (targetSupabaseId.isNotEmpty() && !activeToken.isNullOrBlank()) {
+                when (
+                    val res = backendSecurityService.adminUpdateUserRole(
+                        accessToken = activeToken,
+                        targetUserId = targetSupabaseId,
+                        newRole = normalizedNewRole
+                    )
+                ) {
+                    is BackendCallResult.Rejected -> {
+                        return Result.failure(SecurityException(res.message))
+                    }
+                    is BackendCallResult.Success,
+                    is BackendCallResult.Unavailable -> {
+                        // Proceed to update local cache when authorized (or offline fallback)
+                    }
+                }
+            }
+
+            userDao.updateUserRole(userId = targetUser.id, newRole = normalizedNewRole)
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun formatAuthFailure(error: Exception, remainingAttempts: Int?): String {
+        val raw = error.message.orEmpty()
+        val detail = when {
+            raw.contains("invalid_credentials", ignoreCase = true) ->
+                "Invalid email or password."
+            raw.contains("email_not_confirmed", ignoreCase = true) ->
+                "Please verify your email address before logging in."
+            raw.contains("over_email_send_rate_limit", ignoreCase = true) ->
+                "Email rate limit reached. Please wait before retrying."
+            raw.isNotBlank() -> raw
+            else -> "Please check your credentials."
+        }
+        return if (remainingAttempts != null && remainingAttempts in 1..4) {
+            "$detail ($remainingAttempts attempt(s) left before 15-minute lockout)"
+        } else {
+            detail
+        }
+    }
+
+    companion object {
+        const val ACTION_PASSWORD_LOGIN = "password_login"
+    }
+}
