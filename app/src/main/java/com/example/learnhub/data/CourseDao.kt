@@ -168,6 +168,15 @@ interface CourseDao {
     suspend fun clearAnnouncementCourseIds(courseId: String)
 
     @Query("""
+        SELECT (
+            (SELECT COUNT(*) FROM enrollments WHERE courseId = :courseId) +
+            (SELECT COUNT(*) FROM lesson_progress WHERE courseId = :courseId) +
+            (SELECT COUNT(*) FROM quiz_results WHERE courseId = :courseId)
+        )
+    """)
+    suspend fun countCourseDeletionBlockers(courseId: String): Int
+
+    @Query("""
         DELETE FROM courses
         WHERE id = :courseId
     """)
