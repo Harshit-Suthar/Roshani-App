@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 9,
-    "identityHash": "25da042d6a08f51d7f5d9e8a4f093663",
+    "identityHash": "6e15a28c1340e3122a27794e3fd7229b",
     "entities": [
       {
         "tableName": "courses",
@@ -336,11 +336,74 @@
             "courseTitle"
           ]
         }
+      },
+      {
+        "tableName": "legacy_course_progress",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `courseId` TEXT NOT NULL, `sourceCourseTitle` TEXT NOT NULL, `legacyProgress` REAL NOT NULL, `claimedByUserEmail` TEXT, `resolutionStatus` TEXT NOT NULL, `resolvedAt` INTEGER)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "courseId",
+            "columnName": "courseId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sourceCourseTitle",
+            "columnName": "sourceCourseTitle",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "legacyProgress",
+            "columnName": "legacyProgress",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "claimedByUserEmail",
+            "columnName": "claimedByUserEmail",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "resolutionStatus",
+            "columnName": "resolutionStatus",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "resolvedAt",
+            "columnName": "resolvedAt",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_legacy_course_progress_courseId",
+            "unique": true,
+            "columnNames": [
+              "courseId"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_legacy_course_progress_courseId` ON `${TABLE_NAME}` (`courseId`)"
+          }
+        ]
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '25da042d6a08f51d7f5d9e8a4f093663')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '6e15a28c1340e3122a27794e3fd7229b')"
     ]
   }
 }

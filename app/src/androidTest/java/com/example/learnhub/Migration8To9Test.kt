@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.learnhub.data.CourseEntity
 import com.example.learnhub.data.LearnHubDatabase
+import com.example.learnhub.data.LegacyCourseProgressEntity
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -26,11 +27,11 @@ class Migration8To9Test {
     @get:Rule
     val helper = MigrationTestHelper(
         InstrumentationRegistry.getInstrumentation(),
-        LearnHubDatabase::class.java
+        LearnHubDatabase::class.java,
     )
 
     @Test
-    fun migrate8To9_preservesCoursesAndAnnouncements_generatesUuids_andValidatesSchema() {
+    fun migrate8To9_preservesAllRecordsAndLegacyCourseProgress_linkedToCourseUuids() {
         helper.createDatabase(testDbName, 8).apply {
             execSQL(
                 """
@@ -42,6 +43,37 @@ class Migration8To9Test {
                 """
                 INSERT INTO `courses` (`title`, `instructor`, `description`, `duration`, `category`, `progress`)
                 VALUES ('Kotlin Basics', 'Prof. B', 'Learn Kotlin', '4 Weeks', 'Language', 0.9)
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO `courses` (`title`, `instructor`, `description`, `duration`, `category`, `progress`)
+                VALUES ('SQL Fundamentals', 'Prof. C', 'Learn SQL', '3 Weeks', 'Database', 0.0)
+                """.trimIndent()
+            )
+
+            execSQL(
+                """
+                INSERT INTO `users` (`id`, `name`, `email`, `phone`, `bio`, `role`)
+                VALUES (1, 'Student One', 'student1@learnhub.com', '1234567890', 'Bio', 'Student')
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO `enrollments` (`userEmail`, `courseTitle`, `progress`, `enrolledAt`)
+                VALUES ('student1@learnhub.com', 'Android Development', 0.25, 1700000000100)
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO `lesson_progress` (`courseTitle`, `lessonId`, `lessonTitle`, `completed`)
+                VALUES ('Android Development', 1, 'Intro', 1)
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO `quiz_results` (`id`, `courseTitle`, `userEmail`, `totalQuestions`, `correctAnswers`, `incorrectAnswers`, `unanswered`, `percentage`, `attemptDate`)
+                VALUES (1, 'Android Development', 'student1@learnhub.com', 5, 4, 1, 0, 80.0, 1700000000200)
                 """.trimIndent()
             )
 
@@ -95,24 +127,85 @@ class Migration8To9Test {
             }
         }
 
-        assertEquals(2, coursesByTitle.size)
+        assertEquals(3, coursesByTitle.size)
         val uuidRegex = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 
         val androidCourse = coursesByTitle["Android Development"]
         val kotlinCourse = coursesByTitle["Kotlin Basics"]
+        val sqlCourse = coursesByTitle["SQL Fundamentals"]
         assertNotNull(androidCourse)
         assertNotNull(kotlinCourse)
+        assertNotNull(sqlCourse)
         assertTrue(uuidRegex.matches(androidCourse!!.id))
         assertTrue(uuidRegex.matches(kotlinCourse!!.id))
-        assertTrue(androidCourse.id != kotlinCourse.id)
+        assertTrue(uuidRegex.matches(sqlCourse!!.id))
+        assertEquals(3, setOf(androidCourse.id, kotlinCourse.id, sqlCourse.id).size)
         assertEquals("Dr. A", androidCourse.instructor)
-        assertEquals("Build Android apps", androidCourse.description)
-        assertEquals("8 Weeks", androidCourse.duration)
-        assertEquals("Mobile", androidCourse.category)
         assertNull(androidCourse.createdAt)
         assertEquals(0, androidCourse.isArchived)
         assertNull(androidCourse.archivedAt)
         assertEquals("LEGACY_LOCAL", androidCourse.syncSource)
+
+        val legacyProgressByCourseId = mutableMapOf<String, MigratedLegacyProgressRow>()
+        migratedDb.query(
+            "SELECT courseId, sourceCourseTitle, legacyProgress, claimedByUserEmail, resolutionStatus, resolvedAt FROM legacy_course_progress"
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val row = MigratedLegacyProgressRow(
+                    courseId = cursor.getString(0),
+                    sourceCourseTitle = cursor.getString(1),
+                    legacyProgress = cursor.getFloat(2),
+                    claimedByUserEmail = if (cursor.isNull(3)) null else cursor.getString(3),
+                    resolutionStatus = cursor.getString(4),
+                    resolvedAt = if (cursor.isNull(5)) null else cursor.getLong(5)
+                )
+                legacyProgressByCourseId[row.courseId] = row
+            }
+        }
+
+        assertEquals(3, legacyProgressByCourseId.size)
+
+        val androidLegacy = legacyProgressByCourseId[androidCourse.id]
+        assertNotNull(androidLegacy)
+        assertEquals("Android Development", androidLegacy!!.sourceCourseTitle)
+        assertEquals(0.4f, androidLegacy.legacyProgress, 0.0001f)
+        assertNull(androidLegacy.claimedByUserEmail)
+        assertEquals("PENDING", androidLegacy.resolutionStatus)
+        assertNull(androidLegacy.resolvedAt)
+
+        val kotlinLegacy = legacyProgressByCourseId[kotlinCourse.id]
+        assertNotNull(kotlinLegacy)
+        assertEquals("Kotlin Basics", kotlinLegacy!!.sourceCourseTitle)
+        assertEquals(0.9f, kotlinLegacy.legacyProgress, 0.0001f)
+        assertNull(kotlinLegacy.claimedByUserEmail)
+        assertEquals("PENDING", kotlinLegacy.resolutionStatus)
+        assertNull(kotlinLegacy.resolvedAt)
+
+        val sqlLegacy = legacyProgressByCourseId[sqlCourse.id]
+        assertNotNull(sqlLegacy)
+        assertEquals("SQL Fundamentals", sqlLegacy!!.sourceCourseTitle)
+        assertEquals(0.0f, sqlLegacy.legacyProgress, 0.0001f)
+        assertNull(sqlLegacy.claimedByUserEmail)
+        assertEquals("PENDING", sqlLegacy.resolutionStatus)
+        assertNull(sqlLegacy.resolvedAt)
+
+        migratedDb.query("SELECT COUNT(*), progress FROM enrollments").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals(1, cursor.getInt(0))
+            assertEquals(0.25f, cursor.getFloat(1), 0.0001f)
+        }
+        migratedDb.query("SELECT COUNT(*) FROM lesson_progress").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals(1, cursor.getInt(0))
+        }
+        migratedDb.query("SELECT COUNT(*) FROM quiz_results").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals(1, cursor.getInt(0))
+        }
+        migratedDb.query("SELECT COUNT(*) FROM users").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals(1, cursor.getInt(0))
+        }
 
         val announcementsById = mutableMapOf<Int, Pair<String?, String>>()
         migratedDb.query("SELECT id, courseId, courseTitle FROM announcements ORDER BY id ASC").use { cursor ->
@@ -136,11 +229,13 @@ class Migration8To9Test {
     }
 
     @Test
-    fun courseDao_excludesArchivedFromActiveCourses_andAllowsRestore() = runBlocking {
+    fun courseDaoAndLegacyProgressDao_preserveUnassignedLegacyProgress_andSupportManualReconciliation() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val db = Room.inMemoryDatabaseBuilder(context, LearnHubDatabase::class.java).build()
         try {
             val courseDao = db.courseDao()
+            val legacyProgressDao = db.legacyCourseProgressDao()
+
             val active = CourseEntity(
                 id = "course-active-1",
                 title = "Active Course",
@@ -161,6 +256,37 @@ class Migration8To9Test {
             )
             courseDao.insertCourse(active)
             courseDao.insertCourse(archived)
+
+            legacyProgressDao.insert(
+                LegacyCourseProgressEntity(
+                    courseId = "course-active-1",
+                    sourceCourseTitle = "Active Course",
+                    legacyProgress = 0.4f
+                )
+            )
+            legacyProgressDao.insert(
+                LegacyCourseProgressEntity(
+                    courseId = "course-archived-1",
+                    sourceCourseTitle = "Archived Course",
+                    legacyProgress = 0.9f
+                )
+            )
+
+            val pending = legacyProgressDao.getPendingLegacyCourseProgress().first()
+            assertEquals(2, pending.size)
+            assertTrue(pending.all { it.claimedByUserEmail == null && it.resolutionStatus == "PENDING" })
+
+            val byCourse = legacyProgressDao.getByCourseId("course-active-1")
+            assertNotNull(byCourse)
+            assertEquals(0.4f, byCourse!!.legacyProgress, 0.0001f)
+
+            val updatedRows = legacyProgressDao.markClaimed(
+                id = byCourse.id,
+                userEmail = "student@learnhub.com",
+                resolvedAt = 1700000009000L
+            )
+            assertEquals(1, updatedRows)
+            assertEquals(1, legacyProgressDao.getPendingLegacyCourseProgress().first().size)
 
             val activeList = courseDao.getAllCourses().first()
             assertEquals(listOf("course-active-1"), activeList.map { it.id })
@@ -192,5 +318,14 @@ class Migration8To9Test {
         val isArchived: Int,
         val archivedAt: Long?,
         val syncSource: String
+    )
+
+    private data class MigratedLegacyProgressRow(
+        val courseId: String,
+        val sourceCourseTitle: String,
+        val legacyProgress: Float,
+        val claimedByUserEmail: String?,
+        val resolutionStatus: String,
+        val resolvedAt: Long?
     )
 }

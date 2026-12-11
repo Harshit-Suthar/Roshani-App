@@ -15,7 +15,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         QuizResultEntity::class,
         UserEntity::class,
         AnnouncementEntity::class,
-        EnrollmentEntity::class
+        EnrollmentEntity::class,
+        LegacyCourseProgressEntity::class
     ],
     version = 9,
     exportSchema = true
@@ -33,6 +34,8 @@ abstract class LearnHubDatabase : RoomDatabase() {
     abstract fun announcementDao(): AnnouncementDao
 
     abstract fun enrollmentDao(): EnrollmentDao
+
+    abstract fun legacyCourseProgressDao(): LegacyCourseProgressDao
 
     companion object {
 
@@ -193,8 +196,54 @@ abstract class LearnHubDatabase : RoomDatabase() {
 
                 val newCoursesCount = queryCount(db, "SELECT COUNT(*) FROM `courses_new`")
                 val uniqueCourseIdsCount = queryCount(db, "SELECT COUNT(DISTINCT `id`) FROM `courses_new`")
-                check(oldCoursesCount == newCoursesCount && newCoursesCount == uniqueCourseIdsCount) {
+                check((oldCoursesCount == newCoursesCount) && (newCoursesCount == uniqueCourseIdsCount)) {
                     "MIGRATION_8_9 courses count/UUID mismatch: old=$oldCoursesCount, new=$newCoursesCount, uniqueIds=$uniqueCourseIdsCount"
+                }
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `legacy_course_progress` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `courseId` TEXT NOT NULL,
+                        `sourceCourseTitle` TEXT NOT NULL,
+                        `legacyProgress` REAL NOT NULL,
+                        `claimedByUserEmail` TEXT,
+                        `resolutionStatus` TEXT NOT NULL,
+                        `resolvedAt` INTEGER
+                    )
+                """)
+
+                db.execSQL("""
+                    INSERT INTO `legacy_course_progress` (
+                        `courseId`,
+                        `sourceCourseTitle`,
+                        `legacyProgress`,
+                        `claimedByUserEmail`,
+                        `resolutionStatus`,
+                        `resolvedAt`
+                    )
+                    SELECT
+                        c_new.`id`,
+                        c_old.`title`,
+                        c_old.`progress`,
+                        NULL,
+                        'PENDING',
+                        NULL
+                    FROM `courses` c_old
+                    INNER JOIN `courses_new` c_new
+                        ON c_new.`title` = c_old.`title`
+                """)
+
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_legacy_course_progress_courseId` ON `legacy_course_progress` (`courseId`)"
+                )
+
+                val legacyProgressCount = queryCount(db, "SELECT COUNT(*) FROM `legacy_course_progress`")
+                val linkedLegacyProgressCount = queryCount(
+                    db,
+                    "SELECT COUNT(*) FROM `legacy_course_progress` lcp INNER JOIN `courses_new` c ON c.`id` = lcp.`courseId`"
+                )
+                check((legacyProgressCount == oldCoursesCount) && (linkedLegacyProgressCount == oldCoursesCount)) {
+                    "MIGRATION_8_9 legacy_course_progress count mismatch: old=$oldCoursesCount, legacy=$legacyProgressCount, linked=$linkedLegacyProgressCount"
                 }
 
                 db.execSQL("DROP TABLE `courses`")
