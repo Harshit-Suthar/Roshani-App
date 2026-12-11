@@ -773,8 +773,7 @@ fun LearnHubApp(
                         instructor = course.instructor,
                         description = course.description,
                         duration = course.duration,
-                        category = course.category,
-                        progress = 0f
+                        category = course.category
                     )
                 )
             }
@@ -869,8 +868,7 @@ fun LearnHubApp(
                 instructor = entity.instructor,
                 description = entity.description,
                 duration = entity.duration,
-                category = entity.category,
-                progress = entity.progress
+                category = entity.category
             )
         }
     }

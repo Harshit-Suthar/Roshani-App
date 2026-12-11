@@ -1,12 +1,19 @@
 package com.example.learnhub.data
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
+import java.util.UUID
 
-@Entity(tableName = "courses")
+@Entity(
+    tableName = "courses",
+    indices = [Index(value = ["title"])]
+)
 data class CourseEntity(
 
     @PrimaryKey
+    val id: String = UUID.randomUUID().toString(),
+
     val title: String,
 
     val instructor: String,
@@ -17,5 +24,11 @@ data class CourseEntity(
 
     val category: String,
 
-    val progress: Float = 0f
+    val createdAt: String? = null,
+
+    val isArchived: Boolean = false,
+
+    val archivedAt: Long? = null,
+
+    val syncSource: String = "LEGACY_LOCAL"
 )

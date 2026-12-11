@@ -17,8 +17,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AnnouncementEntity::class,
         EnrollmentEntity::class
     ],
-    version = 8,
-    exportSchema = false
+    version = 9,
+    exportSchema = true
 )
 abstract class LearnHubDatabase : RoomDatabase() {
 
@@ -137,6 +137,126 @@ abstract class LearnHubDatabase : RoomDatabase() {
             }
         }
 
+        // Migration from database version 8 to version 9
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val oldCoursesCount = queryCount(db, "SELECT COUNT(*) FROM `courses`")
+
+                db.execSQL("""
+                    CREATE TABLE `courses_new` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `instructor` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `duration` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `createdAt` TEXT,
+                        `isArchived` INTEGER NOT NULL,
+                        `archivedAt` INTEGER,
+                        `syncSource` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                """)
+
+                db.execSQL("""
+                    INSERT INTO `courses_new` (
+                        `id`,
+                        `title`,
+                        `instructor`,
+                        `description`,
+                        `duration`,
+                        `category`,
+                        `createdAt`,
+                        `isArchived`,
+                        `archivedAt`,
+                        `syncSource`
+                    )
+                    SELECT
+                        lower(
+                            hex(randomblob(4)) || '-' ||
+                            hex(randomblob(2)) || '-' ||
+                            '4' || substr(hex(randomblob(2)), 2) || '-' ||
+                            substr('89ab', 1 + abs(random() % 4), 1) || substr(hex(randomblob(2)), 2) || '-' ||
+                            hex(randomblob(6))
+                        ),
+                        `title`,
+                        `instructor`,
+                        `description`,
+                        `duration`,
+                        `category`,
+                        NULL,
+                        0,
+                        NULL,
+                        'LEGACY_LOCAL'
+                    FROM `courses`
+                """)
+
+                val newCoursesCount = queryCount(db, "SELECT COUNT(*) FROM `courses_new`")
+                val uniqueCourseIdsCount = queryCount(db, "SELECT COUNT(DISTINCT `id`) FROM `courses_new`")
+                check(oldCoursesCount == newCoursesCount && newCoursesCount == uniqueCourseIdsCount) {
+                    "MIGRATION_8_9 courses count/UUID mismatch: old=$oldCoursesCount, new=$newCoursesCount, uniqueIds=$uniqueCourseIdsCount"
+                }
+
+                db.execSQL("DROP TABLE `courses`")
+                db.execSQL("ALTER TABLE `courses_new` RENAME TO `courses`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_courses_title` ON `courses` (`title`)")
+
+                val oldAnnouncementsCount = queryCount(db, "SELECT COUNT(*) FROM `announcements`")
+
+                db.execSQL("""
+                    CREATE TABLE `announcements_new` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `message` TEXT NOT NULL,
+                        `courseId` TEXT,
+                        `courseTitle` TEXT NOT NULL,
+                        `date` INTEGER NOT NULL,
+                        `isRead` INTEGER NOT NULL
+                    )
+                """)
+
+                db.execSQL("""
+                    INSERT INTO `announcements_new` (
+                        `id`,
+                        `title`,
+                        `message`,
+                        `courseId`,
+                        `courseTitle`,
+                        `date`,
+                        `isRead`
+                    )
+                    SELECT
+                        a.`id`,
+                        a.`title`,
+                        a.`message`,
+                        CASE
+                            WHEN (SELECT COUNT(*) FROM `courses` c WHERE c.`title` = a.`courseTitle`) = 1
+                            THEN (SELECT c.`id` FROM `courses` c WHERE c.`title` = a.`courseTitle`)
+                            ELSE NULL
+                        END,
+                        a.`courseTitle`,
+                        a.`date`,
+                        a.`isRead`
+                    FROM `announcements` a
+                """)
+
+                val newAnnouncementsCount = queryCount(db, "SELECT COUNT(*) FROM `announcements_new`")
+                check(oldAnnouncementsCount == newAnnouncementsCount) {
+                    "MIGRATION_8_9 announcements count mismatch: old=$oldAnnouncementsCount, new=$newAnnouncementsCount"
+                }
+
+                db.execSQL("DROP TABLE `announcements`")
+                db.execSQL("ALTER TABLE `announcements_new` RENAME TO `announcements`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_announcements_courseId` ON `announcements` (`courseId`)")
+            }
+        }
+
+        private fun queryCount(db: SupportSQLiteDatabase, sql: String): Long {
+            return db.query(sql).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getLong(0) else 0L
+            }
+        }
+
         fun getDatabase(context: Context): LearnHubDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -151,7 +271,8 @@ abstract class LearnHubDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
-                        MIGRATION_7_8
+                        MIGRATION_7_8,
+                        MIGRATION_8_9
                     )
                     .build()
 

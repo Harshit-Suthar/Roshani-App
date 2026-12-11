@@ -19,26 +19,42 @@ interface CourseDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertCourseIfNotExists(course: CourseEntity)
 
-    // Get all enrolled courses
-    @Query("SELECT * FROM courses")
+    // Get all active (non-archived) courses
+    @Query("""
+        SELECT * FROM courses
+        WHERE isArchived = 0
+        ORDER BY title ASC
+    """)
     fun getAllCourses(): Flow<List<CourseEntity>>
 
-    // Delete a course using its title
+    // Delete a course
     @Delete
     suspend fun deleteCourse(course: CourseEntity)
 
-    // Update course progress
-    @Query("UPDATE courses SET progress = :newProgress WHERE title = :courseTitle")
-    suspend fun updateProgress(
-        courseTitle: String,
-        newProgress: Float
+    @Query("""
+        SELECT * FROM courses
+        ORDER BY isArchived ASC, title ASC
+    """)
+    fun getAllCoursesForManagement(): Flow<List<CourseEntity>>
+
+    @Query("""
+        UPDATE courses
+        SET isArchived = 1,
+            archivedAt = :archivedAt
+        WHERE id = :courseId
+    """)
+    suspend fun archiveCourse(
+        courseId: String,
+        archivedAt: Long = System.currentTimeMillis()
     )
 
     @Query("""
-        SELECT * FROM courses
-        ORDER BY title ASC
+        UPDATE courses
+        SET isArchived = 0,
+            archivedAt = NULL
+        WHERE id = :courseId
     """)
-    fun getAllCoursesForManagement(): Flow<List<CourseEntity>>
+    suspend fun restoreCourse(courseId: String)
 
     @Query("""
         UPDATE courses

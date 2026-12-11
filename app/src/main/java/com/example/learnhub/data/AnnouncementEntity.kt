@@ -1,9 +1,13 @@
 package com.example.learnhub.data
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "announcements")
+@Entity(
+    tableName = "announcements",
+    indices = [Index(value = ["courseId"])]
+)
 data class AnnouncementEntity(
 
     @PrimaryKey(autoGenerate = true)
@@ -12,6 +16,8 @@ data class AnnouncementEntity(
     val title: String,
 
     val message: String,
+
+    val courseId: String? = null,
 
     val courseTitle: String = "",
 
