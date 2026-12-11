@@ -2,9 +2,15 @@
 package com.example.learnhub.data
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "users")
+@Entity(
+    tableName = "users",
+    indices = [
+        Index(value = ["supabaseUserId"], unique = true)
+    ]
+)
 data class UserEntity(
     @PrimaryKey(autoGenerate = true)
     val id: Int = 0,
@@ -12,5 +18,6 @@ data class UserEntity(
     val email: String,
     val phone: String = "",
     val bio: String = "",
-    val role: String = "Student"
+    val role: String = "Student",
+    val supabaseUserId: String? = null
 )

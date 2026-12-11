@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LegacyUnresolvedEnrollmentEntity::class,
         LegacyUnresolvedLessonProgressEntity::class
     ],
-    version = 10,
+    version = 12,
     exportSchema = true
 )
 abstract class LearnHubDatabase : RoomDatabase() {
@@ -677,6 +677,68 @@ abstract class LearnHubDatabase : RoomDatabase() {
             }
         }
 
+        // Migration from database version 10 to version 11
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val oldUsersCount = queryCount(db, "SELECT COUNT(*) FROM `users`")
+
+                db.execSQL(
+                    "ALTER TABLE `users` ADD COLUMN `supabaseUserId` TEXT DEFAULT NULL"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_users_supabaseUserId` ON `users` (`supabaseUserId`)"
+                )
+
+                val newUsersCount = queryCount(db, "SELECT COUNT(*) FROM `users`")
+                check(oldUsersCount == newUsersCount) {
+                    "MIGRATION_10_11 users count mismatch: old=$oldUsersCount, new=$newUsersCount"
+                }
+
+                db.query("PRAGMA foreign_key_check").use { cursor ->
+                    check(!cursor.moveToFirst()) {
+                        "MIGRATION_10_11 foreign_key_check failed for table=${cursor.getString(0)}"
+                    }
+                }
+            }
+        }
+
+        // Migration from database version 11 to version 12
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val oldEnrollmentsCount = queryCount(db, "SELECT COUNT(*) FROM `legacy_unresolved_enrollments`")
+                val oldLessonsCount = queryCount(db, "SELECT COUNT(*) FROM `legacy_unresolved_lesson_progress`")
+
+                db.execSQL(
+                    "ALTER TABLE `legacy_unresolved_enrollments` ADD COLUMN `claimedByUserEmail` TEXT DEFAULT NULL"
+                )
+                db.execSQL(
+                    "ALTER TABLE `legacy_unresolved_enrollments` ADD COLUMN `claimedBySupabaseUserId` TEXT DEFAULT NULL"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_legacy_unresolved_enrollments_claimedBySupabaseUserId` ON `legacy_unresolved_enrollments` (`claimedBySupabaseUserId`)"
+                )
+
+                db.execSQL(
+                    "ALTER TABLE `legacy_unresolved_lesson_progress` ADD COLUMN `claimedBySupabaseUserId` TEXT DEFAULT NULL"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_legacy_unresolved_lesson_progress_claimedBySupabaseUserId` ON `legacy_unresolved_lesson_progress` (`claimedBySupabaseUserId`)"
+                )
+
+                val newEnrollmentsCount = queryCount(db, "SELECT COUNT(*) FROM `legacy_unresolved_enrollments`")
+                val newLessonsCount = queryCount(db, "SELECT COUNT(*) FROM `legacy_unresolved_lesson_progress`")
+                check(oldEnrollmentsCount == newEnrollmentsCount && oldLessonsCount == newLessonsCount) {
+                    "MIGRATION_11_12 unresolved counts mismatch"
+                }
+
+                db.query("PRAGMA foreign_key_check").use { cursor ->
+                    check(!cursor.moveToFirst()) {
+                        "MIGRATION_11_12 foreign_key_check failed for table=${cursor.getString(0)}"
+                    }
+                }
+            }
+        }
+
         private fun queryCount(db: SupportSQLiteDatabase, sql: String): Long {
             return db.query(sql).use { cursor ->
                 if (cursor.moveToFirst()) cursor.getLong(0) else 0L
@@ -699,7 +761,9 @@ abstract class LearnHubDatabase : RoomDatabase() {
                         MIGRATION_6_7,
                         MIGRATION_7_8,
                         MIGRATION_8_9,
-                        MIGRATION_9_10
+                        MIGRATION_9_10,
+                        MIGRATION_10_11,
+                        MIGRATION_11_12
                     )
                     .build()
 

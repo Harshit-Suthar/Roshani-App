@@ -8,7 +8,8 @@ import androidx.room.PrimaryKey
     tableName = "legacy_unresolved_lesson_progress",
     indices = [
         Index(value = ["resolvedCourseId"]),
-        Index(value = ["sourceCourseId"])
+        Index(value = ["sourceCourseId"]),
+        Index(value = ["claimedBySupabaseUserId"])
     ]
 )
 data class LegacyUnresolvedLessonProgressEntity(
@@ -31,6 +32,8 @@ data class LegacyUnresolvedLessonProgressEntity(
     val resolutionReason: String,
 
     val claimedByUserEmail: String? = null,
+
+    val claimedBySupabaseUserId: String? = null,
 
     val resolvedCourseId: String? = null,
 

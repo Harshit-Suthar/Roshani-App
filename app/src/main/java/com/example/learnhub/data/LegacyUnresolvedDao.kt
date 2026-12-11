@@ -14,7 +14,11 @@ interface LegacyUnresolvedDao {
 
     suspend fun insertUnresolvedEnrollment(entry: LegacyUnresolvedEnrollmentEntity) {
         insertUnresolvedEnrollmentInternal(
-            entry.copy(userEmail = entry.userEmail.trim().lowercase())
+            entry.copy(
+                userEmail = entry.userEmail.trim().lowercase(),
+                claimedByUserEmail = entry.claimedByUserEmail?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
+                claimedBySupabaseUserId = entry.claimedBySupabaseUserId?.trim()?.takeIf { it.isNotEmpty() }
+            )
         )
     }
 
@@ -23,7 +27,10 @@ interface LegacyUnresolvedDao {
 
     suspend fun insertUnresolvedLessonProgress(entry: LegacyUnresolvedLessonProgressEntity) {
         insertUnresolvedLessonProgressInternal(
-            entry.copy(claimedByUserEmail = entry.claimedByUserEmail?.trim()?.lowercase())
+            entry.copy(
+                claimedByUserEmail = entry.claimedByUserEmail?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
+                claimedBySupabaseUserId = entry.claimedBySupabaseUserId?.trim()?.takeIf { it.isNotEmpty() }
+            )
         )
     }
 
@@ -41,6 +48,43 @@ interface LegacyUnresolvedDao {
     fun getPendingUnresolvedEnrollments(): Flow<List<LegacyUnresolvedEnrollmentEntity>>
 
     @Query("""
+        SELECT * FROM legacy_unresolved_enrollments
+        WHERE id = :id
+        LIMIT 1
+    """)
+    suspend fun getUnresolvedEnrollmentByIdOnce(id: Long): LegacyUnresolvedEnrollmentEntity?
+
+    @Query("""
+        UPDATE legacy_unresolved_enrollments
+        SET claimedByUserEmail = LOWER(TRIM(:claimedByUserEmail)),
+            claimedBySupabaseUserId = :claimedBySupabaseUserId,
+            resolvedCourseId = :resolvedCourseId,
+            resolutionStatus = 'RESOLVED',
+            resolvedAt = :resolvedAt
+        WHERE id = :id
+        AND resolutionStatus = 'PENDING'
+    """)
+    suspend fun markUnresolvedEnrollmentResolved(
+        id: Long,
+        claimedByUserEmail: String,
+        claimedBySupabaseUserId: String,
+        resolvedCourseId: String,
+        resolvedAt: Long
+    ): Int
+
+    @Query("""
+        UPDATE legacy_unresolved_enrollments
+        SET resolutionStatus = 'DISCARDED',
+            resolvedAt = :resolvedAt
+        WHERE id = :id
+        AND resolutionStatus = 'PENDING'
+    """)
+    suspend fun markUnresolvedEnrollmentDiscarded(
+        id: Long,
+        resolvedAt: Long
+    ): Int
+
+    @Query("""
         SELECT * FROM legacy_unresolved_lesson_progress
         ORDER BY id ASC
     """)
@@ -52,4 +96,41 @@ interface LegacyUnresolvedDao {
         ORDER BY id ASC
     """)
     fun getPendingUnresolvedLessonProgress(): Flow<List<LegacyUnresolvedLessonProgressEntity>>
+
+    @Query("""
+        SELECT * FROM legacy_unresolved_lesson_progress
+        WHERE id = :id
+        LIMIT 1
+    """)
+    suspend fun getUnresolvedLessonProgressByIdOnce(id: Long): LegacyUnresolvedLessonProgressEntity?
+
+    @Query("""
+        UPDATE legacy_unresolved_lesson_progress
+        SET claimedByUserEmail = LOWER(TRIM(:claimedByUserEmail)),
+            claimedBySupabaseUserId = :claimedBySupabaseUserId,
+            resolvedCourseId = :resolvedCourseId,
+            resolutionStatus = 'RESOLVED',
+            resolvedAt = :resolvedAt
+        WHERE id = :id
+        AND resolutionStatus = 'PENDING'
+    """)
+    suspend fun markUnresolvedLessonProgressResolved(
+        id: Long,
+        claimedByUserEmail: String,
+        claimedBySupabaseUserId: String,
+        resolvedCourseId: String,
+        resolvedAt: Long
+    ): Int
+
+    @Query("""
+        UPDATE legacy_unresolved_lesson_progress
+        SET resolutionStatus = 'DISCARDED',
+            resolvedAt = :resolvedAt
+        WHERE id = :id
+        AND resolutionStatus = 'PENDING'
+    """)
+    suspend fun markUnresolvedLessonProgressDiscarded(
+        id: Long,
+        resolvedAt: Long
+    ): Int
 }

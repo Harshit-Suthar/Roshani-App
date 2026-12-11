@@ -10,36 +10,121 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface UserDao {
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertUserInternal(user: UserEntity)
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertUserInternal(user: UserEntity): Long
+
+    @Query("""
+        UPDATE users
+        SET name = :name,
+            email = :email,
+            phone = :phone,
+            bio = :bio,
+            role = :role,
+            supabaseUserId = :supabaseUserId
+        WHERE id = :userId
+    """)
+    suspend fun updateUserById(
+        userId: Int,
+        name: String,
+        email: String,
+        phone: String,
+        bio: String,
+        role: String,
+        supabaseUserId: String?
+    ): Int
+
+    @Transaction
+    suspend fun upsertUserBySupabaseId(user: UserEntity): Long {
+        val normalizedEmail = user.email.trim().lowercase()
+        val normalizedSupabaseUserId = user.supabaseUserId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: throw IllegalArgumentException(
+                "supabaseUserId must not be null or blank when linking an authenticated Supabase account."
+            )
+
+        val existing = getUserBySupabaseIdOnce(normalizedSupabaseUserId)
+        return if (existing == null) {
+            insertUserInternal(
+                user.copy(
+                    id = 0,
+                    email = normalizedEmail,
+                    supabaseUserId = normalizedSupabaseUserId
+                )
+            )
+        } else {
+            updateUserById(
+                userId = existing.id,
+                name = user.name,
+                email = normalizedEmail,
+                phone = user.phone,
+                bio = user.bio,
+                role = user.role,
+                supabaseUserId = normalizedSupabaseUserId
+            )
+            existing.id.toLong()
+        }
+    }
 
     @Transaction
     suspend fun insertUser(user: UserEntity) {
         val normalizedEmail = user.email.trim().lowercase()
-        val targetId = if (user.id == 0) {
-            getUserByEmailOnce(normalizedEmail)?.id ?: 0
+        val normalizedSupabaseUserId = user.supabaseUserId?.trim()?.takeIf { it.isNotEmpty() }
+
+        if (normalizedSupabaseUserId != null) {
+            if (user.id == 0) {
+                upsertUserBySupabaseId(
+                    user.copy(
+                        email = normalizedEmail,
+                        supabaseUserId = normalizedSupabaseUserId
+                    )
+                )
+            } else {
+                val updatedRows = updateUserById(
+                    userId = user.id,
+                    name = user.name,
+                    email = normalizedEmail,
+                    phone = user.phone,
+                    bio = user.bio,
+                    role = user.role,
+                    supabaseUserId = normalizedSupabaseUserId
+                )
+                if (updatedRows == 0) {
+                    insertUserInternal(
+                        user.copy(
+                            email = normalizedEmail,
+                            supabaseUserId = normalizedSupabaseUserId
+                        )
+                    )
+                }
+            }
         } else {
-            user.id
-        }
-        insertUserInternal(
-            user.copy(
-                id = targetId,
-                email = normalizedEmail
+            val normalizedUser = user.copy(
+                email = normalizedEmail,
+                supabaseUserId = null
             )
-        )
+            if (normalizedUser.id == 0) {
+                insertUserInternal(normalizedUser)
+            } else {
+                val updatedRows = updateUserById(
+                    userId = normalizedUser.id,
+                    name = normalizedUser.name,
+                    email = normalizedUser.email,
+                    phone = normalizedUser.phone,
+                    bio = normalizedUser.bio,
+                    role = normalizedUser.role,
+                    supabaseUserId = null
+                )
+                if (updatedRows == 0) {
+                    insertUserInternal(normalizedUser)
+                }
+            }
+        }
     }
 
-    @Query("SELECT * FROM users ORDER BY id ASC LIMIT 1")
-    fun getUser(): Flow<UserEntity?>
+    @Query("SELECT * FROM users WHERE supabaseUserId = :supabaseUserId LIMIT 1")
+    fun getUserBySupabaseId(supabaseUserId: String): Flow<UserEntity?>
 
-    @Query("SELECT * FROM users ORDER BY id ASC LIMIT 1")
-    suspend fun getUserOnce(): UserEntity?
-
-    @Query("SELECT * FROM users WHERE LOWER(TRIM(email)) = LOWER(TRIM(:email)) LIMIT 1")
-    fun getUserByEmail(email: String): Flow<UserEntity?>
-
-    @Query("SELECT * FROM users WHERE LOWER(TRIM(email)) = LOWER(TRIM(:email)) LIMIT 1")
-    suspend fun getUserByEmailOnce(email: String): UserEntity?
+    @Query("SELECT * FROM users WHERE supabaseUserId = :supabaseUserId LIMIT 1")
+    suspend fun getUserBySupabaseIdOnce(supabaseUserId: String): UserEntity?
 
     @Query("SELECT * FROM users ORDER BY id ASC")
     fun getAllUsers(): Flow<List<UserEntity>>

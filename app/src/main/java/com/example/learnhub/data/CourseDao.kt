@@ -17,6 +17,55 @@ interface CourseDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertCourseIfNotExists(course: CourseEntity)
 
+    @Query("""
+        UPDATE courses
+        SET title = :title,
+            instructor = :instructor,
+            description = :description,
+            duration = :duration,
+            category = :category,
+            createdAt = :createdAt,
+            syncSource = :syncSource
+        WHERE id = :courseId
+    """)
+    suspend fun updateCloudCourseMetadata(
+        courseId: String,
+        title: String,
+        instructor: String,
+        description: String,
+        duration: String,
+        category: String,
+        createdAt: String?,
+        syncSource: String
+    ): Int
+
+    @Transaction
+    suspend fun upsertCloudCourses(courses: List<CourseEntity>): Int {
+        var upsertedCount = 0
+        for (course in courses) {
+            val trimmedId = course.id.trim()
+            if (trimmedId.isEmpty()) continue
+            val normalizedCourse = course.copy(id = trimmedId)
+            val existing = getCourseByIdOnce(trimmedId)
+            if (existing == null) {
+                insertCourseIfNotExists(normalizedCourse)
+            } else {
+                updateCloudCourseMetadata(
+                    courseId = trimmedId,
+                    title = normalizedCourse.title,
+                    instructor = normalizedCourse.instructor,
+                    description = normalizedCourse.description,
+                    duration = normalizedCourse.duration,
+                    category = normalizedCourse.category,
+                    createdAt = normalizedCourse.createdAt ?: existing.createdAt,
+                    syncSource = normalizedCourse.syncSource
+                )
+            }
+            upsertedCount++
+        }
+        return upsertedCount
+    }
+
     // Get all active (non-archived) courses
     @Query("""
         SELECT * FROM courses

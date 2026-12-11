@@ -19,8 +19,12 @@ import com.example.learnhub.data.CourseDao
 import com.example.learnhub.data.CourseEntity
 import com.example.learnhub.data.EnrollmentEntity
 import com.example.learnhub.data.LearnHubDatabase
+import com.example.learnhub.data.LegacyReconciliationRepository
 import com.example.learnhub.data.LessonProgressEntity
+import com.example.learnhub.data.SupabaseCourseRepository
+import com.example.learnhub.data.SupabaseProfile
 import com.example.learnhub.data.SupabaseProfileRepository
+import com.example.learnhub.data.UserDao
 import com.example.learnhub.data.UserEntity
 import com.example.learnhub.ui.theme.*
 import androidx.compose.runtime.LaunchedEffect
@@ -213,8 +217,10 @@ fun DashboardScreen(
     onCreateAnnouncement: () -> Unit = {},
     unreadAnnouncementCount: Int = 0,
     userRole: String = "Student",
+    pendingLegacyCount: Int = 0,
     onOpenUserManagement: () -> Unit = {},
     onOpenCourseManagement: () -> Unit = {},
+    onOpenLegacyReconciliation: () -> Unit = {},
     onLogout: () -> Unit = {}
 ) {
 
@@ -477,6 +483,24 @@ fun DashboardScreen(
                 ) {
                     Text("Manage Courses", fontWeight = FontWeight.Bold)
                 }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                OutlinedButton(
+                    onClick = onOpenLegacyReconciliation,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, RoyalNavy),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = SurfaceTint,
+                        contentColor = RoyalNavy
+                    )
+                ) {
+                    val badgeSuffix = if (pendingLegacyCount > 0) " ($pendingLegacyCount pending)" else ""
+                    Text("Legacy Reconciliation$badgeSuffix", fontWeight = FontWeight.Bold)
+                }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -693,11 +717,16 @@ fun DashboardScreen(
 fun LearnHubApp(
     initialScreen: String = "login",
     initialUserEmail: String = "",
+    initialSupabaseUserId: String = "",
     requestNotificationPermission: Boolean = true
 ) {
 
     var currentScreen by remember {
         mutableStateOf(initialScreen)
+    }
+
+    var currentSupabaseUserId by remember {
+        mutableStateOf(initialSupabaseUserId.trim())
     }
 
     var currentUserEmail by remember {
@@ -757,9 +786,22 @@ fun LearnHubApp(
     val enrollmentDao = database.enrollmentDao()
     val userDao = database.userDao()
     val announcementDao = database.announcementDao()
+    val legacyUnresolvedDao = database.legacyUnresolvedDao()
+    val reconciliationRepository = remember(database) {
+        LegacyReconciliationRepository(database)
+    }
 
     var isSampleDataReady by remember {
         mutableStateOf(false)
+    }
+    var isCloudCoursesSyncing by remember {
+        mutableStateOf(false)
+    }
+    var cloudCourseSyncMessage by remember {
+        mutableStateOf<String?>(null)
+    }
+    var reconciliationStatusMessage by remember {
+        mutableStateOf<String?>(null)
     }
 
     LaunchedEffect(Unit) {
@@ -789,22 +831,33 @@ fun LearnHubApp(
         } finally {
             isSampleDataReady = true
         }
+
+        // Non-destructively sync paginated cloud courses into Room; offline failures keep cached courses
+        SupabaseCourseRepository().syncCoursesToRoom(courseDao)
     }
 
     val normalizedUserEmail = remember(currentUserEmail) {
         normalizeEmail(currentUserEmail)
     }
 
-    val userProfileFlow = remember(userDao, normalizedUserEmail) {
-        if (normalizedUserEmail.isBlank()) {
+    val userProfileFlow = remember(userDao, currentSupabaseUserId) {
+        if (currentSupabaseUserId.isBlank()) {
             flowOf(null)
         } else {
-            userDao.getUserByEmail(normalizedUserEmail)
+            userDao.getUserBySupabaseId(currentSupabaseUserId)
         }
     }
 
     val allUsersFlow = remember(userDao) {
         userDao.getAllUsers()
+    }
+
+    val allUnresolvedEnrollmentsFlow = remember(legacyUnresolvedDao) {
+        legacyUnresolvedDao.getAllUnresolvedEnrollments()
+    }
+
+    val allUnresolvedLessonProgressFlow = remember(legacyUnresolvedDao) {
+        legacyUnresolvedDao.getAllUnresolvedLessonProgress()
     }
 
     val announcementsFlow = remember(announcementDao) {
@@ -877,6 +930,17 @@ fun LearnHubApp(
     val allUsers by allUsersFlow
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
+    val allUnresolvedEnrollments by allUnresolvedEnrollmentsFlow
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val allUnresolvedLessonProgress by allUnresolvedLessonProgressFlow
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val pendingLegacyCount = remember(allUnresolvedEnrollments, allUnresolvedLessonProgress) {
+        allUnresolvedEnrollments.count { it.resolutionStatus == "PENDING" } +
+            allUnresolvedLessonProgress.count { it.resolutionStatus == "PENDING" }
+    }
+
     val announcements by announcementsFlow
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
@@ -942,37 +1006,38 @@ fun LearnHubApp(
                                 this.password = password
                             }
 
+                            val authenticatedUser =
+                                SupabaseClientProvider.client.auth.currentUserOrNull()
+                                    ?: throw IllegalStateException(
+                                        "No authenticated Supabase user found."
+                                    )
+                            val authenticatedSupabaseUserId = authenticatedUser.id.trim()
+                            require(authenticatedSupabaseUserId.isNotEmpty()) {
+                                "Authenticated Supabase user UUID is missing."
+                            }
+
                             // Step 2: Retrieve the authenticated user's cloud profile
                             val cloudProfile =
                                 SupabaseProfileRepository().getCurrentUserProfile()
 
-                            // Step 3: Find the existing local Room profile
-                            val existingUser =
-                                userDao.getUserByEmailOnce(normalizedEmail)
-
-                            // Step 4: Synchronize cloud profile into Room
-                            userDao.insertUser(
-                                UserEntity(
-                                    id = existingUser?.id ?: 0,
-                                    name = cloudProfile.fullName.ifBlank {
-                                        existingUser?.name
-                                            ?: normalizedEmail.substringBefore("@")
-                                    },
-                                    email = normalizedEmail,
-                                    phone = cloudProfile.phone
-                                        ?: existingUser?.phone
-                                        ?: "",
-                                    bio = cloudProfile.bio
-                                        ?: existingUser?.bio
-                                        ?: "",
-                                    role = cloudProfile.role
-                                )
+                            val syncedEmail = normalizeEmail(
+                                authenticatedUser.email?.takeIf { it.isNotBlank() }
+                                    ?: normalizedEmail
                             )
 
-                            // Step 5: Establish the local app session
-                            currentUserEmail = normalizedEmail
+                            // Step 3: Synchronize cloud profile into Room using Supabase UUID only
+                            syncAuthenticatedUserProfile(
+                                userDao = userDao,
+                                supabaseUserId = authenticatedSupabaseUserId,
+                                email = syncedEmail,
+                                cloudProfile = cloudProfile
+                            )
 
-                            // Step 6: Open dashboard
+                            // Step 4: Establish the local app session
+                            currentSupabaseUserId = authenticatedSupabaseUserId
+                            currentUserEmail = syncedEmail
+
+                            // Step 5: Open dashboard
                             currentScreen = "dashboard"
 
                         } catch (e: Exception) {
@@ -1017,7 +1082,7 @@ fun LearnHubApp(
 
                         try {
                             // Create the account in Supabase Auth
-                            SupabaseClientProvider.client.auth.signUpWith(Email) {
+                            val signUpResult = SupabaseClientProvider.client.auth.signUpWith(Email) {
                                 this.email = normalizedEmail
                                 this.password = password
 
@@ -1027,21 +1092,19 @@ fun LearnHubApp(
                                 }
                             }
 
-                            // Check whether a local profile already exists
-                            val existingUser =
-                                userDao.getUserByEmailOnce(normalizedEmail)
+                            val registeredSupabaseUserId = (
+                                signUpResult?.id
+                                    ?: SupabaseClientProvider.client.auth.currentUserOrNull()?.id
+                                )?.trim()?.takeIf { it.isNotEmpty() }
 
-                            // Create or update the local profile
-                            userDao.insertUser(
-                                UserEntity(
-                                    id = existingUser?.id ?: 0,
-                                    name = name.trim(),
-                                    email = normalizedEmail,
-                                    phone = existingUser?.phone ?: "",
-                                    bio = existingUser?.bio ?: "",
-                                    role = existingUser?.role ?: "Student"
+                            if (registeredSupabaseUserId != null) {
+                                registerLocalUserProfile(
+                                    userDao = userDao,
+                                    supabaseUserId = registeredSupabaseUserId,
+                                    name = name,
+                                    email = normalizedEmail
                                 )
-                            )
+                            }
 
                             // If email confirmation is required,
                             // the user may need to verify before logging in.
@@ -1096,11 +1159,16 @@ fun LearnHubApp(
                 },
                 unreadAnnouncementCount = unreadAnnouncementCount,
                 userRole = userProfile?.role ?: "Student",
+                pendingLegacyCount = pendingLegacyCount,
                 onOpenUserManagement = {
                     currentScreen = "userManagement"
                 },
                 onOpenCourseManagement = {
                     currentScreen = "courseManagement"
+                },
+                onOpenLegacyReconciliation = {
+                    reconciliationStatusMessage = null
+                    currentScreen = "legacyReconciliation"
                 },
                 onLogout = {
 
@@ -1120,6 +1188,7 @@ fun LearnHubApp(
                         } finally {
 
                             // Clear local session regardless of network result
+                            currentSupabaseUserId = ""
                             currentUserEmail = ""
                             selectedCourse = null
                             selectedLesson = null
@@ -1136,6 +1205,22 @@ fun LearnHubApp(
                 courses = activeCourses,
                 enrolledCourseIds = enrolledCourseIds,
                 isLoading = !isSampleDataReady && activeCourses.isEmpty(),
+                isSyncingCloud = isCloudCoursesSyncing,
+                cloudSyncMessage = cloudCourseSyncMessage,
+                onSyncCloudCourses = {
+                    if (!isCloudCoursesSyncing) {
+                        scope.launch {
+                            isCloudCoursesSyncing = true
+                            val result = SupabaseCourseRepository().syncCoursesToRoom(courseDao)
+                            cloudCourseSyncMessage = if (result.isComplete) {
+                                "Synced ${result.syncedCoursesCount} courses across ${result.pagesFetched} page(s)."
+                            } else {
+                                "Partial/offline sync (cached courses preserved): ${result.errorMessage}"
+                            }
+                            isCloudCoursesSyncing = false
+                        }
+                    }
+                },
                 onCourseSelected = { course ->
                     val resolvedId = resolveSelectedCourseId(
                         course = course,
@@ -1594,6 +1679,74 @@ fun LearnHubApp(
                 }
             }
         }
+
+        "legacyReconciliation" -> {
+            if (userProfile?.role == "Admin") {
+                LegacyReconciliationScreen(
+                    unresolvedEnrollments = allUnresolvedEnrollments,
+                    unresolvedLessonProgress = allUnresolvedLessonProgress,
+                    authenticatedUsers = allUsers,
+                    courses = allCoursesForManagement,
+                    statusMessage = reconciliationStatusMessage,
+                    onReconcileEnrollment = { legacyId, userUuid, courseId ->
+                        scope.launch {
+                            reconciliationStatusMessage = try {
+                                reconciliationRepository.reconcileUnresolvedEnrollment(
+                                    legacyId = legacyId,
+                                    selectedUserSupabaseId = userUuid,
+                                    selectedCourseId = courseId
+                                )
+                                "Enrollment #$legacyId assigned."
+                            } catch (e: Exception) {
+                                "Reconciliation failed: ${e.message}"
+                            }
+                        }
+                    },
+                    onDiscardEnrollment = { legacyId ->
+                        scope.launch {
+                            reconciliationStatusMessage = try {
+                                reconciliationRepository.discardUnresolvedEnrollment(legacyId)
+                                "Enrollment #$legacyId discarded."
+                            } catch (e: Exception) {
+                                "Discard failed: ${e.message}"
+                            }
+                        }
+                    },
+                    onReconcileLessonProgress = { legacyId, userUuid, courseId ->
+                        scope.launch {
+                            reconciliationStatusMessage = try {
+                                reconciliationRepository.reconcileUnresolvedLessonProgress(
+                                    legacyId = legacyId,
+                                    selectedUserSupabaseId = userUuid,
+                                    selectedCourseId = courseId
+                                )
+                                "Lesson progress #$legacyId assigned."
+                            } catch (e: Exception) {
+                                "Reconciliation failed: ${e.message}"
+                            }
+                        }
+                    },
+                    onDiscardLessonProgress = { legacyId ->
+                        scope.launch {
+                            reconciliationStatusMessage = try {
+                                reconciliationRepository.discardUnresolvedLessonProgress(legacyId)
+                                "Lesson progress #$legacyId discarded."
+                            } catch (e: Exception) {
+                                "Discard failed: ${e.message}"
+                            }
+                        }
+                    },
+                    onBack = {
+                        reconciliationStatusMessage = null
+                        currentScreen = "dashboard"
+                    }
+                )
+            } else {
+                LaunchedEffect(Unit) {
+                    currentScreen = "dashboard"
+                }
+            }
+        }
     }
 }
 
@@ -1935,6 +2088,9 @@ fun CourseCatalogueScreen(
     courses: List<Course> = emptyList(),
     enrolledCourseIds: Set<String> = emptySet(),
     isLoading: Boolean = false,
+    isSyncingCloud: Boolean = false,
+    cloudSyncMessage: String? = null,
+    onSyncCloudCourses: (() -> Unit)? = null,
     onCourseSelected: (Course) -> Unit,
     onBack: () -> Unit
 ) {
@@ -1971,6 +2127,38 @@ fun CourseCatalogueScreen(
             onValueChange = { searchText = it },
             placeholder = "Search the subject..."
         )
+
+        if (onSyncCloudCourses != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onSyncCloudCourses,
+                    enabled = !isSyncingCloud,
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = if (isSyncingCloud) "Syncing Cloud..." else "Sync Cloud Courses",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                if (!cloudSyncMessage.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = cloudSyncMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
 
         Spacer(modifier = Modifier.height(18.dp))
 
@@ -2623,6 +2811,77 @@ fun VideoLessonScreen(
 }
 
 internal fun normalizeEmail(email: String): String = email.trim().lowercase()
+
+internal suspend fun syncAuthenticatedUserProfile(
+    userDao: UserDao,
+    supabaseUserId: String,
+    email: String,
+    cloudProfile: SupabaseProfile
+): UserEntity {
+    val normalizedSupabaseUserId = supabaseUserId.trim()
+    require(normalizedSupabaseUserId.isNotEmpty()) {
+        "Authenticated Supabase user UUID must not be blank."
+    }
+    val normalizedProfileId = cloudProfile.id.trim()
+    require(normalizedProfileId.isEmpty() || normalizedProfileId == normalizedSupabaseUserId) {
+        "Cloud profile ID ($normalizedProfileId) does not match authenticated Supabase user UUID ($normalizedSupabaseUserId)."
+    }
+
+    val normalizedEmail = normalizeEmail(email)
+    val existingUser = userDao.getUserBySupabaseIdOnce(normalizedSupabaseUserId)
+
+    userDao.upsertUserBySupabaseId(
+        UserEntity(
+            id = existingUser?.id ?: 0,
+            name = cloudProfile.fullName.ifBlank {
+                existingUser?.name
+                    ?: normalizedEmail.substringBefore("@")
+            },
+            email = normalizedEmail,
+            phone = cloudProfile.phone
+                ?: existingUser?.phone
+                ?: "",
+            bio = cloudProfile.bio
+                ?: existingUser?.bio
+                ?: "",
+            role = cloudProfile.role,
+            supabaseUserId = normalizedSupabaseUserId
+        )
+    )
+
+    return userDao.getUserBySupabaseIdOnce(normalizedSupabaseUserId)
+        ?: error("Synchronized user profile missing for UUID=$normalizedSupabaseUserId")
+}
+
+internal suspend fun registerLocalUserProfile(
+    userDao: UserDao,
+    supabaseUserId: String,
+    name: String,
+    email: String
+): UserEntity {
+    val normalizedSupabaseUserId = supabaseUserId.trim()
+    require(normalizedSupabaseUserId.isNotEmpty()) {
+        "Registered Supabase user UUID must not be blank."
+    }
+
+    val normalizedEmail = normalizeEmail(email)
+    val existingUser = userDao.getUserBySupabaseIdOnce(normalizedSupabaseUserId)
+
+    userDao.upsertUserBySupabaseId(
+        UserEntity(
+            id = existingUser?.id ?: 0,
+            name = name.trim(),
+            email = normalizedEmail,
+            phone = existingUser?.phone ?: "",
+            bio = existingUser?.bio ?: "",
+            role = existingUser?.role ?: "Student",
+            supabaseUserId = normalizedSupabaseUserId
+        )
+    )
+
+    return userDao.getUserBySupabaseIdOnce(normalizedSupabaseUserId)
+        ?: error("Registered user profile missing for UUID=$normalizedSupabaseUserId")
+}
 
 internal fun resolveSelectedCourseId(
     course: Course,

@@ -238,12 +238,14 @@ class MigrationRuntimeFixesTest {
             UserEntity(
                 name = "Mixed User",
                 email = "  Mixed.Student@LearnHub.COM  ",
-                role = "Student"
+                role = "Student",
+                supabaseUserId = "uuid-mixed-student"
             )
         )
-        val fetchedUser = userDao.getUserByEmailOnce("mixed.student@learnhub.com")
+        val fetchedUser = userDao.getUserBySupabaseIdOnce("uuid-mixed-student")
         assertNotNull(fetchedUser)
         assertEquals("mixed.student@learnhub.com", fetchedUser!!.email)
+        assertEquals("uuid-mixed-student", fetchedUser.supabaseUserId)
 
         enrollmentDao.insertEnrollment(
             EnrollmentEntity(
