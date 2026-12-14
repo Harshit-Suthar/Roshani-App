@@ -342,15 +342,15 @@ class MigrationRuntimeFixesTest {
         // Simulate pre-existing unnormalized rows already stored in Room
         writableDb.execSQL(
             """
-            INSERT INTO `enrollments` (`userEmail`, `courseId`, `progress`, `enrolledAt`)
-            VALUES ('  Legacy.Student@LearnHub.COM ', ?, 0.35, 1000)
+            INSERT INTO `enrollments` (`userEmail`, `courseId`, `progress`, `enrolledAt`, `status`, `syncStatus`, `updatedAt`)
+            VALUES ('  Legacy.Student@LearnHub.COM ', ?, 0.35, 1000, 'active', 'SYNCED', 0)
             """.trimIndent(),
             arrayOf(courseId)
         )
         writableDb.execSQL(
             """
-            INSERT INTO `lesson_progress` (`userEmail`, `courseId`, `lessonId`, `lessonTitle`, `completed`)
-            VALUES ('  Legacy.Student@LearnHub.COM ', ?, 1, 'Legacy Lesson Title', 1)
+            INSERT INTO `lesson_progress` (`userEmail`, `courseId`, `lessonId`, `lessonTitle`, `completed`, `lastAccessedAt`, `syncStatus`)
+            VALUES ('  Legacy.Student@LearnHub.COM ', ?, 1, 'Legacy Lesson Title', 1, 0, 'SYNCED')
             """.trimIndent(),
             arrayOf(courseId)
         )
@@ -434,20 +434,20 @@ class MigrationRuntimeFixesTest {
         // Two pre-existing unnormalized enrollment rows with different progress values
         writableDb.execSQL(
             """
-            INSERT INTO `enrollments` (`userEmail`, `courseId`, `progress`, `enrolledAt`)
+            INSERT INTO `enrollments` (`userEmail`, `courseId`, `progress`, `enrolledAt`, `status`, `syncStatus`, `updatedAt`)
             VALUES
-                ('Legacy.Dup@LearnHub.COM', ?, 0.25, 1000),
-                ('  legacy.dup@learnhub.com ', ?, 0.70, 2000)
+                ('Legacy.Dup@LearnHub.COM', ?, 0.25, 1000, 'active', 'SYNCED', 0),
+                ('  legacy.dup@learnhub.com ', ?, 0.70, 2000, 'active', 'SYNCED', 0)
             """.trimIndent(),
             arrayOf(courseId, courseId)
         )
         // Two pre-existing unnormalized lesson_progress rows for the same lessonId
         writableDb.execSQL(
             """
-            INSERT INTO `lesson_progress` (`userEmail`, `courseId`, `lessonId`, `lessonTitle`, `completed`)
+            INSERT INTO `lesson_progress` (`userEmail`, `courseId`, `lessonId`, `lessonTitle`, `completed`, `lastAccessedAt`, `syncStatus`)
             VALUES
-                ('Legacy.Dup@LearnHub.COM', ?, 1, 'Title A', 1),
-                ('  legacy.dup@learnhub.com ', ?, 1, 'Title B', 0)
+                ('Legacy.Dup@LearnHub.COM', ?, 1, 'Title A', 1, 0, 'SYNCED'),
+                ('  legacy.dup@learnhub.com ', ?, 1, 'Title B', 0, 0, 'SYNCED')
             """.trimIndent(),
             arrayOf(courseId, courseId)
         )

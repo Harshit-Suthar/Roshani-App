@@ -2,8 +2,11 @@ package com.example.learnhub
 
 import androidx.room.testing.MigrationTestHelper
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.learnhub.data.LearnHubDatabase
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -106,5 +109,40 @@ class Migration12To13Test {
         }
 
         db.close()
+
+        // Verify Room opens the migrated v13 database cleanly without destructive fallback and existing DAOs work
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val roomDb = Room.databaseBuilder(
+            context,
+            LearnHubDatabase::class.java,
+            testDbName
+        ).addMigrations(LearnHubDatabase.MIGRATION_12_13).build()
+
+        try {
+            runBlocking {
+                val courses = roomDb.courseDao().getAllCourses().first()
+                assertEquals(1, courses.size)
+                assertEquals("Existing Android Course", courses.first().title)
+                assertEquals("published", courses.first().status)
+
+                val enrollments = roomDb.enrollmentDao()
+                    .observeActiveEnrollmentsForUser("student@learnhub.com").first()
+                assertEquals(1, enrollments.size)
+                assertEquals("c-v12-1", enrollments.first().courseId)
+                assertEquals("active", enrollments.first().status)
+
+                val progressRows = roomDb.lessonProgressDao()
+                    .getLessonProgressForUserCourseAndLessonOnce("student@learnhub.com", "c-v12-1", 1)
+                assertEquals(1, progressRows.size)
+                assertTrue(progressRows.first().completed)
+
+                val announcements = roomDb.announcementDao()
+                    .observeRecentPublishedAnnouncements(5).first()
+                assertEquals(1, announcements.size)
+                assertEquals("Welcome", announcements.first().title)
+            }
+        } finally {
+            roomDb.close()
+        }
     }
 }

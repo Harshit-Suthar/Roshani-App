@@ -184,6 +184,11 @@ fun AssignmentsScreen(
                     OutlinedTextField(value = text, onValueChange = { text = it }, label = { Text("Submission text") }, minLines = 3)
                     OutlinedTextField(value = attachmentUrl, onValueChange = { attachmentUrl = it }, label = { Text("HTTPS Attachment URL (optional)") }, singleLine = true)
                     OutlinedTextField(value = attachmentName, onValueChange = { attachmentName = it }, label = { Text("Attachment label (optional)") }, singleLine = true)
+                    Text(
+                        text = "Direct binary file upload is unavailable (Supabase Storage is not configured). Share a validated HTTPS link instead.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
                 }
             },
             confirmButton = {

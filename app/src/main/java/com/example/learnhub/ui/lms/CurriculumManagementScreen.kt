@@ -409,6 +409,11 @@ fun CurriculumManagementScreen(
                             FilterChip(selected = rType == t, onClick = { rType = t }, label = { Text(t.uppercase()) })
                         }
                     }
+                    Text(
+                        text = "Direct binary file upload is unavailable (Supabase Storage is not configured). Attach a validated HTTPS link instead.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
                 }
             },
             confirmButton = {

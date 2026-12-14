@@ -198,4 +198,26 @@ class Phase3CoreLearningTest {
         assertTrue(AnnouncementAudience.isValid("course"))
         assertNull(HttpsUrlValidator.validateOptional(null).let { (it as LmsResult.Success).data })
     }
+
+    @Test
+    fun securityAuthorization_preventsUnauthorizedGradingAndCrossStudentAccess() {
+        // Assignment grading / course management restricted strictly to Admin or owning Faculty
+        assertTrue(LmsAuthorization.canManageCourse("Admin", "admin-id", "admin@test.com", courseOwnedByFacultyA))
+        assertTrue(LmsAuthorization.canManageCourse("Faculty", "faculty-a-uuid", "a@test.com", courseOwnedByFacultyA))
+        assertFalse(LmsAuthorization.canManageCourse("Faculty", "faculty-b-uuid", "b@test.com", courseOwnedByFacultyA))
+        assertFalse(LmsAuthorization.canManageCourse("Student", "student-1", "s1@test.com", courseOwnedByFacultyA))
+        assertFalse(LmsAuthorization.canManageCourse("Student", "student-2", "s2@test.com", courseOwnedByFacultyA))
+        assertFalse(LmsAuthorization.canManageCourse(null, null, null, courseOwnedByFacultyA))
+
+        // Draft/unpublished course blocks direct student enrollment
+        assertTrue(LmsAuthorization.canEnroll(draftCourse, null) is LmsResult.Failure)
+
+        // Rejected enrollment cannot silently re-enroll without admin/course policy check (approval_required -> pending)
+        val rejectedOnApproval = EnrollmentEntity(
+            userEmail = "s1@test.com",
+            courseId = approvalCourse.id,
+            status = EnrollmentStatus.REJECTED
+        )
+        assertEquals(LmsResult.Success(EnrollmentStatus.PENDING), LmsAuthorization.canEnroll(approvalCourse, rejectedOnApproval))
+    }
 }

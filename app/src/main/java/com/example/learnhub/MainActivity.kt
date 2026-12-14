@@ -55,9 +55,11 @@ import com.example.learnhub.ui.lms.CurriculumManagementScreen
 import com.example.learnhub.ui.lms.DynamicQuizScreen
 import com.example.learnhub.ui.lms.EnhancedLessonViewerScreen
 import com.example.learnhub.ui.lms.EnrollmentManagementScreen
+import com.example.learnhub.ui.lms.LearningDashboardSection
 import com.example.learnhub.ui.lms.LmsAnnouncementsScreen
 import com.example.learnhub.ui.lms.QuizManagementScreen
 import com.example.learnhub.ui.theme.*
+import kotlinx.coroutines.flow.catch
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
@@ -274,7 +276,13 @@ fun DashboardScreen(
     onOpenUserManagement: () -> Unit = {},
     onOpenCourseManagement: () -> Unit = {},
     onOpenLegacyReconciliation: () -> Unit = {},
-    onLogout: () -> Unit = {}
+    onLogout: () -> Unit = {},
+    learningSummary: com.example.learnhub.lms.LearningDashboardSummary? = null,
+    isSummaryLoading: Boolean = false,
+    summaryErrorMessage: String? = null,
+    onResumeLesson: (CourseEntity, LessonEntity?) -> Unit = { _, _ -> },
+    onOpenAnnouncements: () -> Unit = {},
+    onOpenAssignmentCourse: (String) -> Unit = {}
 ) {
 
     var searchText by remember { mutableStateOf("") }
@@ -691,6 +699,17 @@ fun DashboardScreen(
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            LearningDashboardSection(
+                summary = learningSummary,
+                isLoading = isSummaryLoading,
+                errorMessage = summaryErrorMessage,
+                onResumeLesson = onResumeLesson,
+                onOpenAnnouncements = onOpenAnnouncements,
+                onOpenAssignmentCourse = onOpenAssignmentCourse
+            )
 
             Spacer(modifier = Modifier.height(26.dp))
 
@@ -1235,6 +1254,27 @@ fun LearnHubApp(
         completedLessonIds.toSet()
     }
 
+    var dashboardSummaryError by remember { mutableStateOf<String?>(null) }
+    val dashboardSummaryFlow = remember(dashboardRepository, normalizedUserEmail, currentSupabaseUserId, userProfile?.role) {
+        if (normalizedUserEmail.isBlank()) {
+            flowOf<com.example.learnhub.lms.LearningDashboardSummary?>(null)
+        } else {
+            dashboardRepository.observeDashboardSummary(
+                userEmail = normalizedUserEmail,
+                userId = currentSupabaseUserId.ifBlank { null },
+                userRole = userProfile?.role
+            ).map<com.example.learnhub.lms.LearningDashboardSummary, com.example.learnhub.lms.LearningDashboardSummary?> {
+                dashboardSummaryError = null
+                it
+            }.catch { err ->
+                dashboardSummaryError = err.message ?: "Unable to load learning summary."
+                emit(null)
+            }
+        }
+    }
+    val dashboardSummary by dashboardSummaryFlow
+        .collectAsStateWithLifecycle(initialValue = null, context = Dispatchers.Main)
+
     when (currentScreen) {
 
         "login" -> {
@@ -1504,6 +1544,42 @@ fun LearnHubApp(
                 onOpenLegacyReconciliation = {
                     reconciliationStatusMessage = null
                     currentScreen = "legacyReconciliation"
+                },
+                learningSummary = dashboardSummary,
+                isSummaryLoading = normalizedUserEmail.isNotBlank() && dashboardSummary == null && dashboardSummaryError == null,
+                summaryErrorMessage = dashboardSummaryError,
+                onResumeLesson = { course, lesson ->
+                    scope.launch {
+                        val ordered = curriculumRepository.getOrderedLessons(course.id, includeUnpublished = false)
+                        val targetLesson = lesson ?: ordered.firstOrNull()
+                        selectedManagedCourse = course
+                        phase3OrderedLessons = ordered
+                        if (targetLesson != null) {
+                            selectedPhase3Lesson = targetLesson
+                            phase3ReturnScreen = "dashboard"
+                            currentScreen = "enhancedLessonViewer"
+                        } else {
+                            selectedCourse = Course(
+                                id = course.id,
+                                title = course.title,
+                                instructor = course.instructor,
+                                description = course.description,
+                                duration = course.duration,
+                                category = course.category
+                            )
+                            currentScreen = "details"
+                        }
+                    }
+                },
+                onOpenAnnouncements = {
+                    currentScreen = "lmsAnnouncements"
+                },
+                onOpenAssignmentCourse = { courseId ->
+                    allCoursesForManagement.firstOrNull { it.id == courseId }?.let { c ->
+                        selectedManagedCourse = c
+                        phase3ReturnScreen = "dashboard"
+                        currentScreen = "assignments"
+                    }
                 },
                 onLogout = {
 

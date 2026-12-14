@@ -255,10 +255,10 @@ BEGIN
         IF NEW.user_id <> OLD.user_id OR NEW.course_id <> OLD.course_id THEN
             RAISE EXCEPTION 'Cannot reassign enrollment ownership or course' USING ERRCODE = '42501';
         END IF;
-        IF OLD.status IN ('pending', 'rejected') AND NEW.status = 'active' THEN
+        IF OLD.status IN ('pending', 'rejected') AND NEW.status IN ('active', 'completed') THEN
             RAISE EXCEPTION 'Approval by course instructor or admin is required' USING ERRCODE = '42501';
         END IF;
-        IF OLD.status = 'cancelled' AND NEW.status = 'active' THEN
+        IF OLD.status = 'cancelled' AND NEW.status IN ('active', 'completed') THEN
             RAISE EXCEPTION 'Use enroll_in_course RPC to re-enroll' USING ERRCODE = '42501';
         END IF;
     END IF;
@@ -484,7 +484,13 @@ CREATE POLICY "resources_select_accessible"
     TO authenticated
     USING (
         public.can_manage_course(course_id)
-        OR public.has_active_enrollment(course_id)
+        OR (
+            public.has_active_enrollment(course_id)
+            AND EXISTS (
+                SELECT 1 FROM public.lessons l
+                WHERE l.id = lesson_id AND l.is_published = true
+            )
+        )
     );
 
 CREATE POLICY "resources_manage_owner_or_admin"
