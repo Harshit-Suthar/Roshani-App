@@ -340,7 +340,8 @@ class Migration8To9Test {
                     LearnHubDatabase.MIGRATION_8_9,
                     LearnHubDatabase.MIGRATION_9_10,
                     LearnHubDatabase.MIGRATION_10_11,
-                    LearnHubDatabase.MIGRATION_11_12
+                    LearnHubDatabase.MIGRATION_11_12,
+                    LearnHubDatabase.MIGRATION_12_13
                 ).build()
                 try {
                     assertTrue(roomDb.courseDao().getAllCourses().first().isEmpty())
@@ -411,7 +412,8 @@ class Migration8To9Test {
                     LearnHubDatabase.MIGRATION_8_9,
                     LearnHubDatabase.MIGRATION_9_10,
                     LearnHubDatabase.MIGRATION_10_11,
-                    LearnHubDatabase.MIGRATION_11_12
+                    LearnHubDatabase.MIGRATION_11_12,
+                    LearnHubDatabase.MIGRATION_12_13
                 ).build()
                 try {
                     val courses = roomDb.courseDao().getAllCourses().first()

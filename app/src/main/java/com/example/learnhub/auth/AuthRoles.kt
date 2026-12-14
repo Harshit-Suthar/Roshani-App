@@ -44,13 +44,55 @@ object AuthRoles {
 
     fun canReconcileLegacy(actorRole: String?): Boolean = isAdmin(actorRole)
 
+    fun canAccessAdminConsole(actorRole: String?): Boolean = isAdmin(actorRole)
+
+    fun canAccessFacultyWorkspace(actorRole: String?): Boolean = isFacultyOrInstructor(actorRole)
+
+    fun canManageFacultyAssignments(actorRole: String?): Boolean = isAdmin(actorRole)
+
+    fun canManageBatches(actorRole: String?): Boolean = isAdmin(actorRole)
+
+    fun canViewBatches(actorRole: String?): Boolean = isAdmin(actorRole) || isFacultyOrInstructor(actorRole)
+
+    fun canViewStudentsOversight(actorRole: String?): Boolean = isAdmin(actorRole) || isFacultyOrInstructor(actorRole)
+
+    fun canManageAnnouncements(actorRole: String?, isGlobal: Boolean): Boolean {
+        return if (isGlobal) {
+            isAdmin(actorRole)
+        } else {
+            isAdmin(actorRole) || isFacultyOrInstructor(actorRole)
+        }
+    }
+
+    fun canViewReports(actorRole: String?): Boolean = isAdmin(actorRole) || isFacultyOrInstructor(actorRole)
+
+    fun canViewAuditLogs(actorRole: String?): Boolean = isAdmin(actorRole)
+
+    fun canManageSettings(actorRole: String?): Boolean = isAdmin(actorRole)
+
+    fun canCreateTargetedAlert(actorRole: String?): Boolean = isAdmin(actorRole)
+
+    fun canSuspendUsers(actorRole: String?): Boolean = isAdmin(actorRole)
+
     fun requireRoleChangeAuthorized(
         actorRole: String?,
-        newRole: String
+        newRole: String,
+        actorUserId: String? = null,
+        targetUserId: String? = null
     ) {
         if (!isAdmin(actorRole)) {
             throw UnauthorizedRoleChangeException(
                 "Unauthorized role modification: '${actorRole ?: "Unknown"}' cannot change user roles."
+            )
+        }
+        val normalizedActorId = actorUserId?.trim().orEmpty()
+        val normalizedTargetId = targetUserId?.trim().orEmpty()
+        if (normalizedActorId.isNotEmpty() &&
+            normalizedTargetId.isNotEmpty() &&
+            normalizedActorId.equals(normalizedTargetId, ignoreCase = true)
+        ) {
+            throw UnauthorizedRoleChangeException(
+                "Self role modification is forbidden: administrators cannot change their own role."
             )
         }
         if (!isValidRole(newRole)) {

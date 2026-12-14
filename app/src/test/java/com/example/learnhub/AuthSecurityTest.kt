@@ -127,10 +127,40 @@ class AuthSecurityTest {
             }
         }
 
-        override suspend fun updateUserRole(userId: Int, newRole: String) {
+        override suspend fun updateUserRole(userId: Int, newRole: String, updatedAt: Long) {
             users.value = users.value.map {
-                if (it.id == userId) it.copy(role = newRole) else it
+                if (it.id == userId) it.copy(role = newRole, lastUpdatedAt = updatedAt) else it
             }
+        }
+
+        override suspend fun updateUserAccountStatusBySupabaseId(
+            supabaseUserId: String,
+            accountStatus: String,
+            updatedAt: Long
+        ) {
+            users.value = users.value.map {
+                if (it.supabaseUserId == supabaseUserId) {
+                    it.copy(accountStatus = accountStatus, lastUpdatedAt = updatedAt)
+                } else it
+            }
+        }
+
+        override suspend fun updateUserProfileFieldsBySupabaseId(
+            supabaseUserId: String,
+            name: String,
+            phone: String,
+            bio: String,
+            updatedAt: Long
+        ) {
+            users.value = users.value.map {
+                if (it.supabaseUserId == supabaseUserId) {
+                    it.copy(name = name, phone = phone, bio = bio, lastUpdatedAt = updatedAt)
+                } else it
+            }
+        }
+
+        override fun getUsersByRoles(roles: List<String>): Flow<List<UserEntity>> {
+            return users.map { list -> list.filter { it.role in roles } }
         }
 
         override suspend fun deleteAllUsers() {
