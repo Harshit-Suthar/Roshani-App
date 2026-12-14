@@ -1202,3 +1202,167 @@ Deno.test("auth-otp-send & auth-otp-verify enforce active challenge, prevent enu
   assertEquals(replayVerify.status, 400);
   assertEquals((await replayVerify.json()).error.code, "OTP_CHALLENGE_NOT_FOUND");
 });
+
+Deno.test("auth-otp-send & auth-otp-verify enforce OTP max resends and expiration", async () => {
+  const env = createTestEnv({
+    OTP_EXPIRATION_SECONDS: "600",
+    OTP_RESEND_COOLDOWN_SECONDS: "60",
+    OTP_MAX_RESENDS: "5",
+  });
+  const db = createInitialDbState();
+  const adminClient = createMockAdminClient(db);
+  let nowMs = 1_700_000_000_000;
+
+  // Initial send + 5 allowed resends spaced 65s apart (total 6 sends in < 600s)
+  for (let i = 0; i <= 5; i++) {
+    const resp = await handleOtpSend(
+      new Request("https://fn.local/auth-otp-send", {
+        method: "POST",
+        headers: { "x-real-ip": `198.51.100.${10 + i}` },
+        body: JSON.stringify({ email: "student@learnhub.com", purpose: "login" }),
+      }),
+      { adminClient, env, nowMs: () => nowMs },
+    );
+    assertEquals(resp.status, 200);
+    nowMs += 65_000;
+  }
+
+  // 6th resend within the 600s window exceeds OTP_MAX_RESENDS -> 429 OTP_MAX_RESENDS_EXCEEDED
+  const maxResendsResp = await handleOtpSend(
+    new Request("https://fn.local/auth-otp-send", {
+      method: "POST",
+      headers: { "x-real-ip": "198.51.100.99" },
+      body: JSON.stringify({ email: "student@learnhub.com", purpose: "login" }),
+    }),
+    { adminClient, env, nowMs: () => nowMs },
+  );
+  assertEquals(maxResendsResp.status, 429);
+  assertEquals((await maxResendsResp.json()).error.code, "OTP_MAX_RESENDS_EXCEEDED");
+
+  // Advance past latest challenge's 600s expiration -> verify rejects with 410 OTP_EXPIRED
+  db.otpVerifySucceeds = true;
+  const expiredVerifyResp = await handleOtpVerify(
+    new Request("https://fn.local/auth-otp-verify", {
+      method: "POST",
+      body: JSON.stringify({ email: "student@learnhub.com", token: "123456" }),
+    }),
+    { adminClient, env, nowMs: () => nowMs + 601_000 },
+  );
+  assertEquals(expiredVerifyResp.status, 410);
+  assertEquals((await expiredVerifyResp.json()).error.code, "OTP_EXPIRED");
+});
+
+Deno.test("auth-token-session handles concurrent rotation race and cross-user isolation", async () => {
+  const env = createTestEnv();
+  const db = createInitialDbState();
+  const adminClient = createMockAdminClient(db);
+
+  const storeResp = await handleTokenSession(
+    new Request("https://fn.local/auth-token-session", {
+      method: "POST",
+      headers: { Authorization: "Bearer token-student" },
+      body: JSON.stringify({ action: "store", refreshToken: "concurrent-init-rt-123", provider: "email" }),
+    }),
+    { adminClient, env },
+  );
+  assertEquals(storeResp.status, 200);
+  const { tokenRecordId } = await storeResp.json();
+
+  // Cross-user rotate attempt by attacker -> 404 TOKEN_RECORD_NOT_FOUND without mutating student's row
+  const crossRotate = await handleTokenSession(
+    new Request("https://fn.local/auth-token-session", {
+      method: "POST",
+      headers: { Authorization: "Bearer token-attacker" },
+      body: JSON.stringify({
+        action: "rotate",
+        tokenRecordId,
+        previousRefreshToken: "concurrent-init-rt-123",
+        newRefreshToken: "attacker-injected-rt-999",
+        expectedRotationCount: 0,
+      }),
+    }),
+    { adminClient, env },
+  );
+  assertEquals(crossRotate.status, 404);
+  assertEquals((await crossRotate.json()).error.code, "TOKEN_RECORD_NOT_FOUND");
+  assertEquals(db.tokens.get(tokenRecordId)?.revoked_at, null);
+  assertEquals(db.tokens.get(tokenRecordId)?.rotation_count, 0);
+
+  // Concurrent rotation requests racing with same previousRefreshToken and expectedRotationCount=0
+  const [raceA, raceB] = await Promise.all([
+    handleTokenSession(
+      new Request("https://fn.local/auth-token-session", {
+        method: "POST",
+        headers: { Authorization: "Bearer token-student" },
+        body: JSON.stringify({
+          action: "rotate",
+          tokenRecordId,
+          previousRefreshToken: "concurrent-init-rt-123",
+          newRefreshToken: "concurrent-next-rt-A",
+          expectedRotationCount: 0,
+        }),
+      }),
+      { adminClient, env },
+    ),
+    handleTokenSession(
+      new Request("https://fn.local/auth-token-session", {
+        method: "POST",
+        headers: { Authorization: "Bearer token-student" },
+        body: JSON.stringify({
+          action: "rotate",
+          tokenRecordId,
+          previousRefreshToken: "concurrent-init-rt-123",
+          newRefreshToken: "concurrent-next-rt-B",
+          expectedRotationCount: 0,
+        }),
+      }),
+      { adminClient, env },
+    ),
+  ]);
+
+  const statuses = [raceA.status, raceB.status].sort((a, b) => a - b);
+  assertEquals(statuses, [200, 401]);
+  const failedBody = raceA.status === 401 ? await raceA.json() : await raceB.json();
+  assertEquals(failedBody.error.code, "TOKEN_REUSE_DETECTED");
+  assertFalse(!db.tokens.get(tokenRecordId)?.revoked_at);
+});
+
+Deno.test("OAuth callback rejects tampered CSRF state and cross-user login-guard check fails closed", async () => {
+  const env = createTestEnv();
+  const db = createInitialDbState();
+  const adminClient = createMockAdminClient(db);
+  const nowMs = 1_700_000_000_000;
+  const nonce = "high-entropy-client-nonce-abcdef";
+
+  const { stateToken } = await createSignedCsrfState({
+    secret: TEST_CSRF_SECRET,
+    provider: "google",
+    redirectUri: "learnhub://auth-callback",
+    clientNonce: nonce,
+    nowMs,
+    ttlMs: 300_000,
+  });
+  const tamperedState = stateToken.slice(0, -4) + (stateToken.endsWith("AAAA") ? "BBBB" : "AAAA");
+
+  const tamperedResp = await handleOAuthCallback(
+    new Request("https://fn.local/auth-oauth-callback", {
+      method: "POST",
+      headers: { Authorization: "Bearer token-student" },
+      body: JSON.stringify({ state: tamperedState, clientNonce: nonce, redirectUri: "learnhub://auth-callback" }),
+    }),
+    { adminClient, env, nowMs: () => nowMs },
+  );
+  assertEquals(tamperedResp.status, 403);
+  assertEquals((await tamperedResp.json()).error.code, "CSRF_SIGNATURE_MISMATCH");
+
+  const crossCheckResp = await handleLoginGuard(
+    new Request("https://fn.local/auth-login-guard", {
+      method: "POST",
+      headers: { Authorization: "Bearer token-attacker" },
+      body: JSON.stringify({ email: "student@learnhub.com", action: "check" }),
+    }),
+    { adminClient, env, nowMs: () => nowMs },
+  );
+  assertEquals(crossCheckResp.status, 403);
+  assertEquals((await crossCheckResp.json()).error.code, "FORBIDDEN");
+});
