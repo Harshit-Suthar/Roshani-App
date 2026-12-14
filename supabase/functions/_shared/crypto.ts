@@ -30,6 +30,12 @@ const AES_GCM_TAG_BITS = 128;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
+function toArrayBufferBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  const copy = new Uint8Array(new ArrayBuffer(bytes.byteLength));
+  copy.set(bytes);
+  return copy;
+}
+
 export function toBase64(bytes: Uint8Array): string {
   let binary = "";
   for (let i = 0; i < bytes.length; i++) {
@@ -138,7 +144,7 @@ async function importAes256GcmKey(rawKey: Uint8Array): Promise<CryptoKey> {
   }
   return await crypto.subtle.importKey(
     "raw",
-    rawKey,
+    toArrayBufferBytes(rawKey),
     { name: "AES-GCM", length: 256 },
     false,
     ["encrypt", "decrypt"],
@@ -244,12 +250,12 @@ export async function decryptTokenAes256Gcm(params: {
     const decryptedBuffer = await crypto.subtle.decrypt(
       {
         name: "AES-GCM",
-        iv,
+        iv: toArrayBufferBytes(iv),
         additionalData: textEncoder.encode(expectedAad),
         tagLength: AES_GCM_TAG_BITS,
       },
       key,
-      ciphertext,
+      toArrayBufferBytes(ciphertext),
     );
     return textDecoder.decode(decryptedBuffer);
   } catch {

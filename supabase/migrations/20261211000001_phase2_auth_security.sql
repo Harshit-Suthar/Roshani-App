@@ -12,25 +12,20 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 -- ---------------------------------------------------------------------------
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 
--- Restrict base table grants: anon has zero direct access; authenticated has minimal RLS-guarded access.
-REVOKE ALL ON TABLE public.profiles FROM PUBLIC, anon;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.profiles TO authenticated;
+-- Restrict base table grants while preserving column-level least privilege on profiles:
+-- anon has zero access; authenticated can only SELECT and INSERT/UPDATE non-privileged profile fields.
+REVOKE ALL ON TABLE public.profiles FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.profiles TO authenticated;
+GRANT INSERT (id, full_name, phone, bio) ON TABLE public.profiles TO authenticated;
+GRANT UPDATE (full_name, phone, bio) ON TABLE public.profiles TO authenticated;
 GRANT ALL ON TABLE public.profiles TO service_role;
 
--- Preserve Student, Instructor/Faculty, and Admin roles.
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_catalog.pg_constraint
-        WHERE conname = 'profiles_role_check'
-          AND conrelid = 'public.profiles'::regclass
-    ) THEN
-        ALTER TABLE public.profiles
-            ADD CONSTRAINT profiles_role_check
-            CHECK (role IN ('Student', 'Instructor', 'Faculty', 'Admin'));
-    END IF;
-END $$;
+-- Preserve Student, Instructor, Faculty, and Admin roles (replaces narrower live constraint).
+ALTER TABLE public.profiles
+    DROP CONSTRAINT IF EXISTS profiles_role_check;
+ALTER TABLE public.profiles
+    ADD CONSTRAINT profiles_role_check
+    CHECK (role IN ('Student', 'Instructor', 'Faculty', 'Admin'));
 
 -- SECURITY DEFINER helpers with fixed empty search_path prevent RLS recursion on public.profiles.
 CREATE OR REPLACE FUNCTION public.is_admin()
@@ -43,7 +38,7 @@ AS $$
     SELECT EXISTS (
         SELECT 1
         FROM public.profiles
-        WHERE id = auth.uid()
+        WHERE id = (SELECT auth.uid())
           AND role = 'Admin'
     );
 $$;
@@ -60,21 +55,24 @@ SET search_path = ''
 AS $$
     SELECT p.role
     FROM public.profiles p
-    WHERE p.id = auth.uid()
+    WHERE p.id = (SELECT auth.uid())
     LIMIT 1;
 $$;
 
 REVOKE ALL ON FUNCTION public.current_user_role() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.current_user_role() TO authenticated, service_role;
 
--- Policy reconciliation note:
--- Do NOT blindly drop unknown production policies via dynamic pg_policies loops.
--- Drop only explicitly known Phase 2 policies (and audited Supabase starter policy names
--- if present) idempotently. Before applying to production, inspect live `pg_policies`
--- on `public.profiles` and verify no legacy permissive UPDATE policies remain.
+-- Policy reconciliation:
+-- Drop known Phase 2 policies and exact legacy/overlapping policies verified on live public.profiles
+-- so PostgreSQL permissive OR semantics cannot bypass role protection or cause initplan warnings.
 DROP POLICY IF EXISTS "profiles_select_own_or_admin" ON public.profiles;
 DROP POLICY IF EXISTS "profiles_insert_own_student" ON public.profiles;
 DROP POLICY IF EXISTS "profiles_update_own_no_role_change" ON public.profiles;
+DROP POLICY IF EXISTS "Admins manage profiles" ON public.profiles;
+DROP POLICY IF EXISTS "Users can view own profile" ON public.profiles;
+DROP POLICY IF EXISTS "Users can update own profile" ON public.profiles;
+DROP POLICY IF EXISTS "Users view own profiles" ON public.profiles;
+DROP POLICY IF EXISTS "Users update own profiles" ON public.profiles;
 DROP POLICY IF EXISTS "Public profiles are viewable by everyone." ON public.profiles;
 DROP POLICY IF EXISTS "Users can insert their own profile." ON public.profiles;
 DROP POLICY IF EXISTS "Users can update own profile." ON public.profiles;
@@ -84,14 +82,14 @@ CREATE POLICY "profiles_select_own_or_admin"
     ON public.profiles
     FOR SELECT
     TO authenticated
-    USING (auth.uid() = id OR public.is_admin());
+    USING ((SELECT auth.uid()) = id OR public.is_admin());
 
 -- Allow authenticated users to insert only their own profile with default Student role.
 CREATE POLICY "profiles_insert_own_student"
     ON public.profiles
     FOR INSERT
     TO authenticated
-    WITH CHECK (auth.uid() = id AND role = 'Student');
+    WITH CHECK ((SELECT auth.uid()) = id AND role = 'Student');
 
 -- Allow users to update their own profile fields while forbidding role changes by non-Admins.
 -- Uses SECURITY DEFINER current_user_role() to avoid RLS recursion on public.profiles.
@@ -99,11 +97,11 @@ CREATE POLICY "profiles_update_own_no_role_change"
     ON public.profiles
     FOR UPDATE
     TO authenticated
-    USING (auth.uid() = id OR public.is_admin())
+    USING ((SELECT auth.uid()) = id OR public.is_admin())
     WITH CHECK (
         public.is_admin()
         OR (
-            auth.uid() = id
+            (SELECT auth.uid()) = id
             AND role IS NOT DISTINCT FROM public.current_user_role()
         )
     );
@@ -135,6 +133,10 @@ CREATE POLICY "audit_logs_admin_select"
     TO authenticated
     USING (public.is_admin());
 
+-- Replace legacy protect_profile_role_trigger/function with unified audited guard.
+DROP TRIGGER IF EXISTS protect_profile_role_trigger ON public.profiles;
+DROP FUNCTION IF EXISTS public.protect_profile_role();
+
 -- Trigger guard: blocks unauthorized role inserts and updates at the database layer.
 CREATE OR REPLACE FUNCTION public.prevent_unauthorized_role_change()
 RETURNS TRIGGER
@@ -153,7 +155,8 @@ BEGIN
         NULLIF(pg_catalog.current_setting('app.actor_user_id', true), '')::uuid
     );
     is_direct_dba_session := (
-        session_user IN ('postgres', 'supabase_admin')
+        current_user IN ('postgres', 'supabase_admin')
+        AND caller_role = ''
         AND COALESCE(pg_catalog.current_setting('request.jwt.claims', true), '') = ''
     );
 

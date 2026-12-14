@@ -333,7 +333,10 @@ function createMockAdminClient(state: MockDbState): SupabaseClient {
       };
       return builder;
     },
-    async rpc(fn: string, params: Record<string, unknown>) {
+    async rpc(
+      fn: string,
+      params: Record<string, unknown>,
+    ): Promise<{ data: unknown; error: { code?: string; message: string } | null }> {
       if (fn === "check_ip_rate_limit") {
         const key = String(params.p_rate_key);
         const maxReqs = Number(params.p_max_requests);
@@ -569,14 +572,15 @@ function createMockAdminClient(state: MockDbState): SupabaseClient {
           const c = state.otpChallenges.get(challengeId);
           if (c) c.failed_attempts += 1;
         }
-        const failRes = await client.rpc("check_and_record_auth_failure", {
-          p_subject_key: subjectKey,
-          p_action_type: "otp_verify",
-          p_max_attempts: params.p_max_attempts,
-          p_lockout_seconds: params.p_lockout_seconds,
-          p_window_seconds: params.p_window_seconds,
-          p_now: params.p_now,
-        });
+        const failRes: { data: unknown; error: { code?: string; message: string } | null } =
+          await client.rpc("check_and_record_auth_failure", {
+            p_subject_key: subjectKey,
+            p_action_type: "otp_verify",
+            p_max_attempts: params.p_max_attempts,
+            p_lockout_seconds: params.p_lockout_seconds,
+            p_window_seconds: params.p_window_seconds,
+            p_now: params.p_now,
+          });
         const r = (failRes.data as Array<Record<string, unknown>>)[0];
         return {
           data: [{

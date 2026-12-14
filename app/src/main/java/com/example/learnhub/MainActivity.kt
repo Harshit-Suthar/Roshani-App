@@ -756,6 +756,7 @@ fun LearnHubApp(
     requestNotificationPermission: Boolean = true,
     databaseOverride: LearnHubDatabase? = null,
     syncCloudOnLaunch: Boolean = true,
+    seedSampleDataOnLaunch: Boolean = databaseOverride == null,
     oauthCallbackUrlFlow: MutableStateFlow<String?> = remember { MutableStateFlow(null) }
 ) {
 
@@ -891,7 +892,7 @@ fun LearnHubApp(
         mutableStateOf<String?>(null)
     }
 
-    val incomingOAuthUrl by oauthCallbackUrlFlow.collectAsStateWithLifecycle()
+    val incomingOAuthUrl by oauthCallbackUrlFlow.collectAsStateWithLifecycle(context = Dispatchers.Main)
 
     LaunchedEffect(incomingOAuthUrl) {
         val rawUrl = incomingOAuthUrl ?: return@LaunchedEffect
@@ -965,13 +966,17 @@ fun LearnHubApp(
         NotificationHelper.createNotificationChannel(context)
 
         // Seed sample courses first so sample announcements link to the Android course UUID
-        try {
-            seedSampleDataIfNeeded(
-                context = context,
-                courseDao = courseDao,
-                announcementDao = announcementDao
-            )
-        } finally {
+        if (seedSampleDataOnLaunch) {
+            try {
+                seedSampleDataIfNeeded(
+                    context = context,
+                    courseDao = courseDao,
+                    announcementDao = announcementDao
+                )
+            } finally {
+                isSampleDataReady = true
+            }
+        } else {
             isSampleDataReady = true
         }
 
@@ -1054,7 +1059,7 @@ fun LearnHubApp(
     }
 
     val activeCourseEntities by activeCoursesFlow
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+        .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main)
 
     val activeCourses = remember(activeCourseEntities) {
         activeCourseEntities.map { entity ->
@@ -1070,11 +1075,11 @@ fun LearnHubApp(
     }
 
     val allCoursesForManagement by allCoursesForManagementFlow
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+        .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main)
 
     // Retrieve enrollments belonging to the logged-in user
     val userEnrollments by userEnrollmentsFlow
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+        .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main)
 
     val selectedCourseId = remember(selectedCourse, userEnrollments, allCoursesForManagement) {
         val current = selectedCourse ?: return@remember ""
@@ -1099,19 +1104,19 @@ fun LearnHubApp(
 
     val userProfileLoadState by remember(userProfileFlow) {
         userProfileFlow.map<UserEntity?, Pair<Boolean, UserEntity?>> { true to it }
-    }.collectAsStateWithLifecycle(initialValue = false to null)
+    }.collectAsStateWithLifecycle(initialValue = false to null, context = Dispatchers.Main)
 
     val isProfileResolved = currentSupabaseUserId.isBlank() || userProfileLoadState.first
     val userProfile = userProfileLoadState.second
 
     val allUsers by allUsersFlow
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+        .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main)
 
     val allUnresolvedEnrollments by allUnresolvedEnrollmentsFlow
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+        .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main)
 
     val allUnresolvedLessonProgress by allUnresolvedLessonProgressFlow
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+        .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main)
 
     val pendingLegacyCount = remember(allUnresolvedEnrollments, allUnresolvedLessonProgress) {
         allUnresolvedEnrollments.count { it.resolutionStatus == "PENDING" } +
@@ -1119,7 +1124,7 @@ fun LearnHubApp(
     }
 
     val announcements by announcementsFlow
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+        .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main)
 
     val unreadAnnouncementCount = remember(announcements) {
         announcements.count { !it.isRead }
@@ -1155,10 +1160,10 @@ fun LearnHubApp(
 
     // Retrieve completed lessons for the selected course
     val quizHistory by quizHistoryFlow
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+        .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main)
 
     val completedLessonIds by completedLessonIdsFlow
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+        .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main)
 
     val completedLessons = remember(completedLessonIds) {
         completedLessonIds.toSet()
