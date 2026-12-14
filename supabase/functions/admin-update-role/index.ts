@@ -62,6 +62,23 @@ export async function handleAdminUpdateRole(
     if (!isUuid(targetUserId)) {
       return errorResponse("INVALID_USER_ID", "Valid targetUserId UUID is required.", 400, undefined, req, env);
     }
+    if (targetUserId === authCtx.user.id) {
+      await writeSecurityAuditLog(authCtx.adminClient, {
+        actorUserId: authCtx.user.id,
+        targetUserId,
+        eventType: "SELF_ROLE_CHANGE_BLOCKED",
+        status: "DENIED",
+        metadata: { attempted_role: newRole },
+      });
+      return errorResponse(
+        "SELF_ROLE_CHANGE_FORBIDDEN",
+        "Administrators cannot modify their own role.",
+        403,
+        undefined,
+        req,
+        env,
+      );
+    }
     if (!VALID_ROLES.has(newRole)) {
       return errorResponse(
         "INVALID_ROLE",
