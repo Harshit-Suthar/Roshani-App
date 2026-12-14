@@ -13,25 +13,29 @@ object AuthRoles {
     val ASSIGNABLE_ROLES: List<String> = listOf(STUDENT, INSTRUCTOR, FACULTY, ADMIN)
 
     fun isValidRole(role: String?): Boolean {
-        return role?.trim() in VALID_ROLES
+        return role?.trim()?.lowercase() in setOf("student", "instructor", "faculty", "admin")
     }
 
     fun isAdmin(role: String?): Boolean {
-        return role?.trim() == ADMIN
+        return role?.trim()?.equals(ADMIN, ignoreCase = true) == true
     }
 
     fun isFacultyOrInstructor(role: String?): Boolean {
-        val trimmed = role?.trim()
-        return trimmed == INSTRUCTOR || trimmed == FACULTY
+        return role?.trim()?.lowercase() in setOf("instructor", "faculty")
     }
 
     fun isStudent(role: String?): Boolean {
-        return role?.trim() == STUDENT
+        return role?.trim()?.equals(STUDENT, ignoreCase = true) == true
     }
 
     fun normalizeRole(role: String?): String {
-        val trimmed = role?.trim().orEmpty()
-        return if (trimmed in VALID_ROLES) trimmed else STUDENT
+        return when (role?.trim()?.lowercase()) {
+            "admin" -> ADMIN
+            "faculty" -> FACULTY
+            "instructor" -> INSTRUCTOR
+            "student" -> STUDENT
+            else -> STUDENT
+        }
     }
 
     fun canManageUsers(actorRole: String?): Boolean = isAdmin(actorRole)

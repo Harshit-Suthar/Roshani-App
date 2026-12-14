@@ -486,7 +486,7 @@ fun DashboardScreen(
                 Text("Create Announcement", fontWeight = FontWeight.SemiBold)
             }
 
-            if (userRole == "Admin") {
+            if (AuthRoles.isAdmin(normalizeUserRole(userRole))) {
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Button(
@@ -920,6 +920,8 @@ fun LearnHubApp(
                     }
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } finally {
             isAuthLoading = false
         }
@@ -970,6 +972,8 @@ fun LearnHubApp(
                         // Stay on login screen if no valid encrypted session exists
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } finally {
                 isAuthLoading = false
             }
@@ -1259,6 +1263,8 @@ fun LearnHubApp(
                                 }
                                 else -> Unit
                             }
+                        } catch (ce: CancellationException) {
+                            throw ce
                         } finally {
                             isAuthLoading = false
                         }
@@ -1276,6 +1282,7 @@ fun LearnHubApp(
                                     if (session != null) {
                                         when (val authRes = authRepository.completeExternalSessionSignIn(session)) {
                                             is AuthResult.Authenticated -> {
+                                                authStatusMessage = null
                                                 currentSupabaseUserId = authRes.supabaseUserId
                                                 currentUserEmail = authRes.email
                                                 currentScreen = "dashboard"
@@ -1295,6 +1302,8 @@ fun LearnHubApp(
                                 is OtpActionResult.Error -> authStatusMessage = res.message
                                 is OtpActionResult.Sent -> Unit
                             }
+                        } catch (ce: CancellationException) {
+                            throw ce
                         } finally {
                             isAuthLoading = false
                         }
@@ -1458,13 +1467,16 @@ fun LearnHubApp(
                     if (!isCloudCoursesSyncing) {
                         scope.launch {
                             isCloudCoursesSyncing = true
-                            val result = SupabaseCourseRepository().syncCoursesToRoom(courseDao)
-                            cloudCourseSyncMessage = if (result.isComplete) {
-                                "Synced ${result.syncedCoursesCount} courses across ${result.pagesFetched} page(s)."
-                            } else {
-                                "Partial/offline sync (cached courses preserved): ${result.errorMessage}"
+                            try {
+                                val result = SupabaseCourseRepository().syncCoursesToRoom(courseDao)
+                                cloudCourseSyncMessage = if (result.isComplete) {
+                                    "Synced ${result.syncedCoursesCount} courses across ${result.pagesFetched} page(s)."
+                                } else {
+                                    "Partial/offline sync (cached courses preserved): ${result.errorMessage}"
+                                }
+                            } finally {
+                                isCloudCoursesSyncing = false
                             }
-                            isCloudCoursesSyncing = false
                         }
                     }
                 },
@@ -1861,7 +1873,7 @@ fun LearnHubApp(
                 ) {
                     CircularProgressIndicator(color = RoyalNavy)
                 }
-            } else if (AuthRoles.canManageUsers(userProfile?.role)) {
+            } else if (AuthRoles.canManageUsers(normalizeUserRole(userProfile?.role))) {
 
                 UserManagementScreen(
                     users = allUsers,
@@ -1872,7 +1884,7 @@ fun LearnHubApp(
                             val updateResult = authRepository.updateUserRole(
                                 actorRole = userProfile?.role,
                                 targetUser = targetUser,
-                                newRole = newRole
+                                newRole = normalizeUserRole(newRole)
                             )
                             updateResult.onFailure { err ->
                                 withContext(Dispatchers.Main) {
@@ -1905,7 +1917,7 @@ fun LearnHubApp(
                 ) {
                     CircularProgressIndicator(color = RoyalNavy)
                 }
-            } else if (AuthRoles.canManageCourses(userProfile?.role)) {
+            } else if (AuthRoles.canManageCourses(normalizeUserRole(userProfile?.role))) {
                 CourseManagementScreen(
                     courses = allCoursesForManagement,
 
@@ -1967,7 +1979,7 @@ fun LearnHubApp(
                 ) {
                     CircularProgressIndicator(color = RoyalNavy)
                 }
-            } else if (AuthRoles.canReconcileLegacy(userProfile?.role)) {
+            } else if (AuthRoles.canReconcileLegacy(normalizeUserRole(userProfile?.role))) {
                 LegacyReconciliationScreen(
                     unresolvedEnrollments = allUnresolvedEnrollments,
                     unresolvedLessonProgress = allUnresolvedLessonProgress,

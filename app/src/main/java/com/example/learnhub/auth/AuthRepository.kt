@@ -441,7 +441,7 @@ class LearnHubAuthRepository(
     ): Result<Unit> {
         return try {
             AuthRoles.requireRoleChangeAuthorized(actorRole = actorRole, newRole = newRole)
-            val normalizedNewRole = newRole.trim()
+            val normalizedNewRole = AuthRoles.normalizeRole(newRole)
 
             // Fail-closed: backend authorization is mandatory for every role change.
             val activeToken = authGateway.currentSession()?.accessToken?.trim().orEmpty()
