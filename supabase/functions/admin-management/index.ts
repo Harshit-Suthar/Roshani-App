@@ -8,6 +8,7 @@ import {
   HttpAuthError,
   requireAuthenticatedUser,
   requireRole,
+  VALID_ROLES,
   writeSecurityAuditLog,
 } from "../_shared/authz.ts";
 import { clampPage, clampPageSize, redactAuditMetadata } from "../_shared/redaction.ts";
@@ -71,17 +72,21 @@ export interface AdminManagementDeps {
 }
 
 const VALID_ASSIGNMENT_ROLES = new Set(["PRIMARY", "CO_INSTRUCTOR", "REVIEWER"]);
+const WRITABLE_ASSIGNMENT_ROLES = new Set(["PRIMARY", "CO_INSTRUCTOR"]);
 const VALID_BATCH_STATUSES = new Set(["ACTIVE", "ARCHIVED"]);
 const VALID_MEMBER_ROLES = new Set(["STUDENT", "FACULTY"]);
 const VALID_PUB_STATUSES = new Set(["DRAFT", "PUBLISHED", "ARCHIVED"]);
 const VALID_AUDIENCE_SCOPES = new Set(["GLOBAL", "COURSE", "BATCH", "ROLE"]);
 const VALID_ENROLLMENT_POLICIES = new Set(["OPEN", "ADMIN_APPROVAL", "BATCH_ONLY"]);
+const VALID_ALERT_TYPES = new Set(["SYSTEM", "SECURITY", "COURSE", "BATCH", "FACULTY", "ANNOUNCEMENT"]);
+const VALID_ALERT_SEVERITIES = new Set(["INFO", "WARNING", "CRITICAL"]);
 
 async function resolveFacultyScope(
   adminClient: SupabaseClient,
   facultyUserId: string,
-): Promise<{ courseIds: Set<string>; batchIds: Set<string> }> {
+): Promise<{ courseIds: Set<string>; writableCourseIds: Set<string>; batchIds: Set<string> }> {
   const courseIds = new Set<string>();
+  const writableCourseIds = new Set<string>();
   const batchIds = new Set<string>();
 
   const { data: ownedCourses } = await adminClient
@@ -90,17 +95,26 @@ async function resolveFacultyScope(
     .eq("instructor_id", facultyUserId);
 
   for (const row of (ownedCourses ?? []) as Array<{ id?: string }>) {
-    if (row.id) courseIds.add(row.id);
+    if (row.id) {
+      courseIds.add(row.id);
+      writableCourseIds.add(row.id);
+    }
   }
 
   const { data: assignments } = await adminClient
     .from("faculty_course_assignments")
-    .select("course_id")
+    .select("course_id, assignment_role")
     .eq("faculty_user_id", facultyUserId)
     .eq("is_active", true);
 
-  for (const row of (assignments ?? []) as Array<{ course_id?: string }>) {
-    if (row.course_id) courseIds.add(row.course_id);
+  for (const row of (assignments ?? []) as Array<{ course_id?: string; assignment_role?: string }>) {
+    if (row.course_id) {
+      courseIds.add(row.course_id);
+      const roleUpper = (row.assignment_role ?? "PRIMARY").toUpperCase();
+      if (WRITABLE_ASSIGNMENT_ROLES.has(roleUpper)) {
+        writableCourseIds.add(row.course_id);
+      }
+    }
   }
 
   const { data: memberships } = await adminClient
@@ -120,11 +134,16 @@ async function resolveFacultyScope(
 
   for (const b of (allBatches ?? []) as Array<{ id?: string; course_id?: string }>) {
     if (!b.id || !b.course_id) continue;
-    if (batchIds.has(b.id)) courseIds.add(b.course_id);
-    if (courseIds.has(b.course_id)) batchIds.add(b.id);
+    if (batchIds.has(b.id)) {
+      courseIds.add(b.course_id);
+      writableCourseIds.add(b.course_id);
+    }
+    if (courseIds.has(b.course_id)) {
+      batchIds.add(b.id);
+    }
   }
 
-  return { courseIds, batchIds };
+  return { courseIds, writableCourseIds, batchIds };
 }
 
 function cutoffIso(dateRangeDays: number | undefined, nowMs: number): string | null {
@@ -909,12 +928,34 @@ export async function handleAdminManagement(
         title: string;
         message: string;
         course_id: string | null;
+        target_audience?: string | null;
+        status?: string | null;
         created_by: string | null;
         created_at: string;
       }>)
         .filter((a) => {
           if (isAdmin) return true;
-          return (a.course_id != null && scope!.courseIds.has(a.course_id)) || a.course_id == null;
+          // Faculty only see assigned-course announcements (never global or student-wide Admin drafts).
+          if (!a.course_id || !scope!.courseIds.has(a.course_id)) {
+            return false;
+          }
+          const meta = oversightMap.get(a.id);
+          const audienceScope = (meta?.audience_scope ?? "COURSE").toUpperCase();
+          if (audienceScope === "GLOBAL" || audienceScope === "ROLE") {
+            return false;
+          }
+          if (meta?.batch_id && !scope!.batchIds.has(meta.batch_id)) {
+            return false;
+          }
+          if (a.target_audience && a.target_audience !== "course") {
+            return false;
+          }
+          const isPublishedRow =
+            (meta?.is_published ?? true) && (a.status == null || a.status === "published");
+          if (!isPublishedRow && a.created_by !== authCtx!.user.id) {
+            return false;
+          }
+          return true;
         })
         .map((a) => {
           const meta = oversightMap.get(a.id);
@@ -928,7 +969,7 @@ export async function handleAdminManagement(
             audienceScope: meta?.audience_scope ?? (a.course_id ? "COURSE" : "GLOBAL"),
             targetRole: meta?.target_role ?? null,
             batchId: meta?.batch_id ?? null,
-            isPublished: meta?.is_published ?? true,
+            isPublished: (meta?.is_published ?? true) && (a.status == null || a.status === "published"),
           };
         });
 
@@ -938,21 +979,89 @@ export async function handleAdminManagement(
     if (action === "save_announcement") {
       const title = body.title?.trim() ?? "";
       const message = body.message?.trim() ?? "";
-      const courseId = body.courseId?.trim() || null;
-      const batchId = body.batchId?.trim() || null;
+      const rawCourseId = body.courseId?.trim() ?? "";
+      const courseId = rawCourseId.length > 0 ? rawCourseId : null;
+      const rawBatchId = body.batchId?.trim() ?? "";
+      const batchId = rawBatchId.length > 0 ? rawBatchId : null;
       const audienceScope = (body.audienceScope?.trim() || (courseId ? "COURSE" : "GLOBAL")).toUpperCase();
-      const targetRole = body.targetRole?.trim() || null;
+      const rawTargetRole = body.targetRole?.trim() ?? "";
+      const targetRole = rawTargetRole.length > 0 ? rawTargetRole : null;
       const isPublished = body.isPublished ?? true;
 
-      if (title.length < 2 || message.length < 2) {
-        return errorResponse("INVALID_ANNOUNCEMENT", "Title and message are required.", 400, undefined, req, env);
+      const hasRawAnnouncementId =
+        body.announcementId !== undefined &&
+        body.announcementId !== null &&
+        body.announcementId.trim().length > 0;
+      const announcementId = hasRawAnnouncementId ? body.announcementId!.trim() : null;
+
+      if (hasRawAnnouncementId && !isUuid(announcementId!)) {
+        return errorResponse(
+          "INVALID_ANNOUNCEMENT_ID",
+          "announcementId must be a valid UUID.",
+          400,
+          undefined,
+          req,
+          env,
+        );
+      }
+      if (title.length < 2 || title.length > 200 || message.length < 2 || message.length > 5000) {
+        return errorResponse(
+          "INVALID_ANNOUNCEMENT",
+          "Title (2-200 chars) and message (2-5000 chars) are required.",
+          400,
+          undefined,
+          req,
+          env,
+        );
       }
       if (!VALID_AUDIENCE_SCOPES.has(audienceScope)) {
         return errorResponse("INVALID_AUDIENCE_SCOPE", "Invalid audienceScope.", 400, undefined, req, env);
       }
+      if (courseId !== null && !isUuid(courseId)) {
+        return errorResponse("INVALID_COURSE_ID", "courseId must be a valid UUID.", 400, undefined, req, env);
+      }
+      if (batchId !== null && !isUuid(batchId)) {
+        return errorResponse("INVALID_BATCH_ID", "batchId must be a valid UUID.", 400, undefined, req, env);
+      }
+      if (targetRole !== null && !VALID_ROLES.has(targetRole)) {
+        return errorResponse("INVALID_TARGET_ROLE", "targetRole must be a valid role.", 400, undefined, req, env);
+      }
+      if ((audienceScope === "COURSE" || audienceScope === "BATCH") && !courseId) {
+        return errorResponse(
+          "COURSE_ID_REQUIRED",
+          "courseId is required for COURSE or BATCH announcements.",
+          400,
+          undefined,
+          req,
+          env,
+        );
+      }
+      if (audienceScope === "BATCH" && !batchId) {
+        return errorResponse(
+          "BATCH_ID_REQUIRED",
+          "batchId is required for BATCH announcements.",
+          400,
+          undefined,
+          req,
+          env,
+        );
+      }
+      if (audienceScope === "ROLE" && !targetRole) {
+        return errorResponse(
+          "TARGET_ROLE_REQUIRED",
+          "targetRole is required for ROLE announcements.",
+          400,
+          undefined,
+          req,
+          env,
+        );
+      }
+      if (typeof isPublished !== "boolean") {
+        return errorResponse("INVALID_PUBLISH_FLAG", "isPublished must be a boolean.", 400, undefined, req, env);
+      }
 
       if (!isAdmin) {
-        if (audienceScope === "GLOBAL" || audienceScope === "ROLE" || !courseId || !isUuid(courseId)) {
+        if (audienceScope === "GLOBAL" || audienceScope === "ROLE" || !courseId) {
           return errorResponse(
             "FORBIDDEN_GLOBAL_ANNOUNCEMENT",
             "Faculty can only publish course or batch announcements within assigned courses.",
@@ -962,10 +1071,20 @@ export async function handleAdminManagement(
             env,
           );
         }
-        if (!scope!.courseIds.has(courseId) || (batchId && !scope!.batchIds.has(batchId))) {
+        if (targetRole !== null) {
+          return errorResponse(
+            "FORBIDDEN_TARGET_ROLE",
+            "Faculty cannot set role-based targets on announcements.",
+            403,
+            undefined,
+            req,
+            env,
+          );
+        }
+        if (!scope!.writableCourseIds.has(courseId) || (batchId && !scope!.batchIds.has(batchId))) {
           return errorResponse(
             "FORBIDDEN_COURSE_SCOPE",
-            "You are not assigned to this course or batch.",
+            "You do not have write permission for this course or batch.",
             403,
             undefined,
             req,
@@ -974,7 +1093,6 @@ export async function handleAdminManagement(
         }
       }
 
-      const announcementId = body.announcementId?.trim() || null;
       let savedAnnouncementId = announcementId;
       const phase3TargetAudience =
         audienceScope === "COURSE" || audienceScope === "BATCH"
@@ -987,12 +1105,105 @@ export async function handleAdminManagement(
       const phase3Status = isPublished ? "published" : "draft";
 
       if (announcementId) {
+        // Fetch authoritative existing record before any update (never trust caller courseId as ownership proof).
+        const { data: existingAnnouncement, error: existingErr } = await authCtx.adminClient
+          .from("announcements")
+          .select("id, course_id, target_audience, status, created_by")
+          .eq("id", announcementId)
+          .maybeSingle();
+
+        if (existingErr) {
+          return errorResponse(
+            "ANNOUNCEMENT_LOOKUP_FAILED",
+            "Failed to verify existing announcement.",
+            500,
+            undefined,
+            req,
+            env,
+          );
+        }
+        if (!existingAnnouncement) {
+          return errorResponse(
+            "ANNOUNCEMENT_NOT_FOUND",
+            "Announcement not found.",
+            404,
+            undefined,
+            req,
+            env,
+          );
+        }
+
+        const existingTyped = existingAnnouncement as {
+          id: string;
+          course_id: string | null;
+          target_audience?: string | null;
+          status?: string | null;
+          created_by?: string | null;
+        };
+
+        const { data: existingOversight } = await authCtx.adminClient
+          .from("announcement_oversight")
+          .select("audience_scope, target_role, batch_id")
+          .eq("announcement_id", announcementId)
+          .maybeSingle();
+
+        const existingOversightScope =
+          ((existingOversight as { audience_scope?: string } | null)?.audience_scope ?? "").toUpperCase();
+
+        if (!isAdmin) {
+          if (
+            !existingTyped.course_id ||
+            existingOversightScope === "GLOBAL" ||
+            existingOversightScope === "ROLE" ||
+            (existingTyped.target_audience != null && existingTyped.target_audience !== "course")
+          ) {
+            return errorResponse(
+              "FORBIDDEN_GLOBAL_ANNOUNCEMENT",
+              "Faculty cannot modify global, role-targeted, or admin-only announcements.",
+              403,
+              undefined,
+              req,
+              env,
+            );
+          }
+          if (!scope!.writableCourseIds.has(existingTyped.course_id)) {
+            return errorResponse(
+              "FORBIDDEN_COURSE_SCOPE",
+              "Existing announcement belongs to a course outside your write scope.",
+              403,
+              undefined,
+              req,
+              env,
+            );
+          }
+          if (existingTyped.created_by && existingTyped.created_by !== authCtx.user.id) {
+            return errorResponse(
+              "FORBIDDEN_ANNOUNCEMENT_OWNER",
+              "Faculty cannot modify another user's announcement.",
+              403,
+              undefined,
+              req,
+              env,
+            );
+          }
+          if (courseId !== existingTyped.course_id) {
+            return errorResponse(
+              "FORBIDDEN_COURSE_TRANSFER",
+              "Cannot reassign an existing announcement to a different course.",
+              403,
+              undefined,
+              req,
+              env,
+            );
+          }
+        }
+
         const { data: updated, error: err } = await authCtx.adminClient
           .from("announcements")
           .update({
             title,
             message,
-            course_id: courseId,
+            course_id: isAdmin ? courseId : existingTyped.course_id,
             target_audience: phase3TargetAudience,
             status: phase3Status,
             published_at: isPublished ? nowIso : null,
@@ -1056,7 +1267,7 @@ export async function handleAdminManagement(
 
       const { data: existing } = await authCtx.adminClient
         .from("announcements")
-        .select("id, course_id")
+        .select("id, course_id, created_by")
         .eq("id", announcementId)
         .maybeSingle();
 
@@ -1064,8 +1275,14 @@ export async function handleAdminManagement(
         return errorResponse("NOT_FOUND", "Announcement not found.", 404, undefined, req, env);
       }
       const existingCourseId = (existing as { course_id?: string | null }).course_id ?? null;
-      if (!isAdmin && (!existingCourseId || !scope!.courseIds.has(existingCourseId))) {
-        return errorResponse("FORBIDDEN_COURSE_SCOPE", "Cannot delete announcement outside assigned courses.", 403, undefined, req, env);
+      const existingCreatedBy = (existing as { created_by?: string | null }).created_by ?? null;
+      if (!isAdmin) {
+        if (!existingCourseId || !scope!.writableCourseIds.has(existingCourseId)) {
+          return errorResponse("FORBIDDEN_COURSE_SCOPE", "Cannot delete announcement outside assigned writable courses.", 403, undefined, req, env);
+        }
+        if (existingCreatedBy && existingCreatedBy !== authCtx.user.id) {
+          return errorResponse("FORBIDDEN_ANNOUNCEMENT_OWNER", "Faculty cannot delete another user's announcement.", 403, undefined, req, env);
+        }
       }
 
       await authCtx.adminClient.from("announcements").delete().eq("id", announcementId);
@@ -1317,28 +1534,180 @@ export async function handleAdminManagement(
         return errorResponse("INVALID_ALERT_ID", "Valid alertId UUID is required.", 400, undefined, req, env);
       }
 
-      await authCtx.adminClient
+      const { data: existingAlert, error: fetchErr } = await authCtx.adminClient
+        .from("management_notifications")
+        .select("id, recipient_user_id, target_role, course_id, is_read")
+        .eq("id", alertId)
+        .maybeSingle();
+
+      if (fetchErr) {
+        return errorResponse("ALERT_LOOKUP_FAILED", "Unable to inspect target alert.", 500, undefined, req, env);
+      }
+      if (!existingAlert) {
+        return errorResponse("ALERT_NOT_FOUND", "Alert not found.", 404, undefined, req, env);
+      }
+
+      const typedAlert = existingAlert as {
+        id: string;
+        recipient_user_id: string | null;
+        target_role: string | null;
+      };
+
+      if (!isAdmin && typedAlert.recipient_user_id !== authCtx.user.id) {
+        return errorResponse(
+          "FORBIDDEN_ALERT_ACCESS",
+          "You can only mark notifications addressed to your account as read.",
+          403,
+          undefined,
+          req,
+          env,
+        );
+      }
+
+      let updateQuery = authCtx.adminClient
         .from("management_notifications")
         .update({ is_read: true, read_at: nowIso })
         .eq("id", alertId);
-      return jsonResponse({ updated: true }, 200, {}, req, env);
+
+      if (!isAdmin) {
+        updateQuery = updateQuery.eq("recipient_user_id", authCtx.user.id);
+      }
+
+      const { data: updatedAlert, error: updateErr } = await updateQuery.select("id").maybeSingle();
+      if (updateErr || !updatedAlert) {
+        return errorResponse("ALERT_UPDATE_FAILED", "Unable to mark notification as read.", 500, undefined, req, env);
+      }
+      return jsonResponse({ updated: true, alertId }, 200, {}, req, env);
     }
 
     if (action === "create_alert") {
       const title = body.title?.trim() ?? "";
       const message = body.message?.trim() ?? "";
-      const courseId = body.courseId?.trim() || null;
-      const batchId = body.batchId?.trim() || null;
-      const targetRole = body.targetRole?.trim() || null;
+      const rawCourseId = body.courseId?.trim() ?? "";
+      const courseId = rawCourseId.length > 0 ? rawCourseId : null;
+      const rawBatchId = body.batchId?.trim() ?? "";
+      const batchId = rawBatchId.length > 0 ? rawBatchId : null;
+      const rawTargetRole = body.targetRole?.trim() ?? "";
+      const targetRole = rawTargetRole.length > 0 ? rawTargetRole : null;
+      const rawRecipientUserId = body.recipientUserId?.trim() ?? "";
+      const recipientUserId = rawRecipientUserId.length > 0 ? rawRecipientUserId : null;
       const alertType = (body.alertType?.trim() || "SYSTEM").toUpperCase();
       const severity = (body.severity?.trim() || "INFO").toUpperCase();
 
-      if (title.length < 2 || message.length < 2) {
-        return errorResponse("INVALID_ALERT", "Alert title and message are required.", 400, undefined, req, env);
+      if (title.length < 2 || title.length > 200 || message.length < 2 || message.length > 2000) {
+        return errorResponse(
+          "INVALID_ALERT",
+          "Alert title (2-200 chars) and message (2-2000 chars) are required.",
+          400,
+          undefined,
+          req,
+          env,
+        );
       }
+      if (!VALID_ALERT_TYPES.has(alertType)) {
+        return errorResponse(
+          "INVALID_ALERT_TYPE",
+          "alertType must be SYSTEM, SECURITY, COURSE, BATCH, FACULTY, or ANNOUNCEMENT.",
+          400,
+          undefined,
+          req,
+          env,
+        );
+      }
+      if (!VALID_ALERT_SEVERITIES.has(severity)) {
+        return errorResponse(
+          "INVALID_ALERT_SEVERITY",
+          "severity must be INFO, WARNING, or CRITICAL.",
+          400,
+          undefined,
+          req,
+          env,
+        );
+      }
+      if (courseId !== null && !isUuid(courseId)) {
+        return errorResponse("INVALID_COURSE_ID", "courseId must be a valid UUID.", 400, undefined, req, env);
+      }
+      if (batchId !== null && !isUuid(batchId)) {
+        return errorResponse("INVALID_BATCH_ID", "batchId must be a valid UUID.", 400, undefined, req, env);
+      }
+      if (recipientUserId !== null && !isUuid(recipientUserId)) {
+        return errorResponse("INVALID_RECIPIENT_ID", "recipientUserId must be a valid UUID.", 400, undefined, req, env);
+      }
+      if (targetRole !== null && !VALID_ROLES.has(targetRole)) {
+        return errorResponse(
+          "INVALID_TARGET_ROLE",
+          "targetRole must be Student, Instructor, Faculty, or Admin.",
+          400,
+          undefined,
+          req,
+          env,
+        );
+      }
+
       if (!isAdmin) {
-        if (!courseId || !scope!.courseIds.has(courseId)) {
-          return errorResponse("FORBIDDEN_COURSE_SCOPE", "Faculty alerts must target an assigned course.", 403, undefined, req, env);
+        if (!courseId || !scope!.writableCourseIds.has(courseId)) {
+          return errorResponse(
+            "FORBIDDEN_COURSE_SCOPE",
+            "Faculty alerts must target a writable assigned course.",
+            403,
+            undefined,
+            req,
+            env,
+          );
+        }
+        if (batchId && !scope!.batchIds.has(batchId)) {
+          return errorResponse(
+            "FORBIDDEN_BATCH_SCOPE",
+            "Faculty cannot target batches outside their assigned scope.",
+            403,
+            undefined,
+            req,
+            env,
+          );
+        }
+        if (targetRole === "Admin") {
+          return errorResponse(
+            "FORBIDDEN_TARGET_ROLE",
+            "Faculty cannot create alerts targeting Admin roles.",
+            403,
+            undefined,
+            req,
+            env,
+          );
+        }
+        if (alertType === "SECURITY") {
+          return errorResponse(
+            "FORBIDDEN_ALERT_TYPE",
+            "Faculty cannot create SECURITY system alerts.",
+            403,
+            undefined,
+            req,
+            env,
+          );
+        }
+      }
+
+      if (recipientUserId !== null) {
+        const { data: recipientProfile, error: recipientErr } = await authCtx.adminClient
+          .from("profiles")
+          .select("id, role")
+          .eq("id", recipientUserId)
+          .maybeSingle();
+        if (recipientErr) {
+          return errorResponse("RECIPIENT_LOOKUP_FAILED", "Failed to verify recipient user.", 500, undefined, req, env);
+        }
+        if (!recipientProfile) {
+          return errorResponse("RECIPIENT_NOT_FOUND", "Target recipient user not found.", 404, undefined, req, env);
+        }
+        if (!isAdmin && (recipientProfile as { role: string }).role === "Admin") {
+          return errorResponse(
+            "FORBIDDEN_TARGET_ROLE",
+            "Faculty cannot direct alerts to Admin users.",
+            403,
+            undefined,
+            req,
+            env,
+          );
         }
       }
 
@@ -1350,7 +1719,7 @@ export async function handleAdminManagement(
           alert_type: alertType,
           severity,
           target_role: targetRole,
-          recipient_user_id: body.recipientUserId && isUuid(body.recipientUserId) ? body.recipientUserId : null,
+          recipient_user_id: recipientUserId,
           course_id: courseId,
           batch_id: batchId,
           created_by: authCtx.user.id,

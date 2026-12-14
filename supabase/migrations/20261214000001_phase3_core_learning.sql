@@ -86,7 +86,7 @@ AS $$
         FROM public.courses c
         WHERE c.id = p_course_id
           AND c.instructor_id = (SELECT auth.uid())
-          AND public.current_user_role() IN ('Faculty', 'Instructor')
+          AND public.is_staff()
     );
 $$;
 
@@ -169,7 +169,7 @@ CREATE POLICY "courses_insert_staff"
     WITH CHECK (
         public.is_admin()
         OR (
-            public.current_user_role() IN ('Faculty', 'Instructor')
+            public.is_staff()
             AND instructor_id = (SELECT auth.uid())
         )
     );
@@ -182,7 +182,7 @@ CREATE POLICY "courses_update_owner_or_admin"
     WITH CHECK (
         public.is_admin()
         OR (
-            public.current_user_role() IN ('Faculty', 'Instructor')
+            public.is_staff()
             AND instructor_id = (SELECT auth.uid())
         )
     );

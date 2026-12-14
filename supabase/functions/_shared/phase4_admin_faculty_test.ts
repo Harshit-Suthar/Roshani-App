@@ -19,6 +19,17 @@ const COURSE_B_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 const BATCH_A_ID = "cccccccc-cccc-cccc-cccc-cccccccccccc";
 const BATCH_B_ID = "dddddddd-dddd-dddd-dddd-dddddddddddd";
 
+const REVIEWER_ID = "66666666-6666-6666-6666-666666666666";
+const ANN_GLOBAL_ID = "eeeeeeee-0000-4000-8000-000000000001";
+const ANN_FAC_A_ID = "eeeeeeee-0000-4000-8000-000000000002";
+const ANN_FAC_B_ID = "eeeeeeee-0000-4000-8000-000000000003";
+const ANN_GLOBAL_DRAFT_ID = "eeeeeeee-0000-4000-8000-000000000004";
+const ANN_STUDENT_ROLE_ID = "eeeeeeee-0000-4000-8000-000000000005";
+const ANN_CO_INSTRUCTOR_A_DRAFT_ID = "eeeeeeee-0000-4000-8000-000000000006";
+const NOTIF_ADMIN_ID = "ffffffff-0000-4000-8000-000000000001";
+const NOTIF_FAC_A_ID = "ffffffff-0000-4000-8000-000000000002";
+const NOTIF_FAC_B_ID = "ffffffff-0000-4000-8000-000000000003";
+
 function createTestEnv(): Record<string, string> {
   return {
     SUPABASE_URL: "https://example.supabase.co",
@@ -32,19 +43,28 @@ interface TableStore {
   [table: string]: Array<Record<string, unknown>>;
 }
 
-function createPhase4MockClient(): {
+interface MockControls {
+  failProfileStatusUpdate?: boolean;
+  failAuthUpdateOnCount?: number;
+  authDirectoryUsers?: Array<{ id: string; email: string }>;
+}
+
+function createPhase4MockClient(controls: MockControls = {}): {
   client: SupabaseClient;
   tables: TableStore;
   banCalls: Array<{ userId: string; ban_duration: string }>;
+  tokens: Record<string, { id: string; email: string; app_metadata?: Record<string, unknown>; user_metadata?: Record<string, unknown> }>;
 } {
-  const tokens: Record<string, { id: string; email: string }> = {
+  const tokens: Record<string, { id: string; email: string; app_metadata?: Record<string, unknown>; user_metadata?: Record<string, unknown> }> = {
     "token-admin": { id: ADMIN_ID, email: "admin@roshani.edu" },
     "token-faculty-a": { id: FACULTY_A_ID, email: "facultya@roshani.edu" },
     "token-faculty-b": { id: FACULTY_B_ID, email: "facultyb@roshani.edu" },
     "token-student-1": { id: STUDENT_1_ID, email: "student1@roshani.edu" },
+    "token-reviewer": { id: REVIEWER_ID, email: "reviewer@roshani.edu" },
   };
 
   const banCalls: Array<{ userId: string; ban_duration: string }> = [];
+  let authUpdateInvocation = 0;
 
   const tables: TableStore = {
     profiles: [
@@ -169,6 +189,9 @@ function createPhase4MockClient(): {
         return { data: [created], error: null };
       }
       if (pendingOp === "update" && payload) {
+        if (table === "profiles" && controls.failProfileStatusUpdate && "account_status" in payload) {
+          return { data: [], error: { message: "Simulated profile update failure" } };
+        }
         const updated: Array<Record<string, unknown>> = [];
         tables[table] = tables[table].map((row) => {
           if (filters.every((f) => f(row))) {
@@ -261,29 +284,33 @@ function createPhase4MockClient(): {
         return Promise.resolve({ data: { user }, error: null });
       },
       admin: {
-        listUsers: () => {
-          const users = Object.values(tokens).map((u) => ({
+        listUsers: (params?: { page?: number; perPage?: number }) => {
+          const allUsers = (controls.authDirectoryUsers ?? [
+            ...Object.values(tokens).map((u) => ({ id: u.id, email: u.email })),
+            { id: STUDENT_2_ID, email: "student2@roshani.edu" },
+          ]).map((u) => ({
             id: u.id,
             email: u.email,
             email_confirmed_at: "2026-12-01T00:00:00Z",
             last_sign_in_at: "2026-12-12T00:00:00Z",
             banned_until: null,
           }));
-          users.push({
-            id: STUDENT_2_ID,
-            email: "student2@roshani.edu",
-            email_confirmed_at: "2026-12-01T00:00:00Z",
-            last_sign_in_at: "2026-12-10T00:00:00Z",
-            banned_until: null,
-          });
-          return Promise.resolve({ data: { users }, error: null });
+          const page = Math.max(1, params?.page ?? 1);
+          const perPage = Math.max(1, params?.perPage ?? 200);
+          const start = (page - 1) * perPage;
+          return Promise.resolve({ data: { users: allUsers.slice(start, start + perPage) }, error: null });
         },
         getUserById: (id: string) => {
           const found = Object.values(tokens).find((u) => u.id === id) ??
-            (id === STUDENT_2_ID ? { id: STUDENT_2_ID, email: "student2@roshani.edu" } : null);
+            (id === STUDENT_2_ID ? { id: STUDENT_2_ID, email: "student2@roshani.edu" } : null) ??
+            (controls.authDirectoryUsers?.find((u) => u.id === id) ?? null);
           return Promise.resolve({ data: { user: found }, error: null });
         },
         updateUserById: (userId: string, attrs: { ban_duration?: string }) => {
+          authUpdateInvocation += 1;
+          if (controls.failAuthUpdateOnCount && authUpdateInvocation === controls.failAuthUpdateOnCount) {
+            return Promise.resolve({ data: null, error: { message: "Simulated Auth update failure" } });
+          }
           banCalls.push({ userId, ban_duration: attrs.ban_duration ?? "" });
           return Promise.resolve({ data: { user: { id: userId } }, error: null });
         },
@@ -298,7 +325,7 @@ function createPhase4MockClient(): {
     },
   } as unknown as SupabaseClient;
 
-  return { client, tables, banCalls };
+  return { client, tables, banCalls, tokens };
 }
 
 function postJson(url: string, body: unknown, token?: string): Request {
@@ -595,4 +622,557 @@ Deno.test("admin-management settings, batches, and faculty assignments persist a
   assertEquals(batchRes.status, 200);
   const batchJson = await batchRes.json();
   assertEquals(batchJson.batch.code, "AND-EVE-1");
+});
+
+Deno.test("Requirement B: authz fails closed for suspended, missing-profile, null/invalid-status accounts and ignores JWT metadata", async () => {
+  const env = createTestEnv();
+
+  // 1. Suspended Admin rejected even if JWT app_metadata claims ACTIVE
+  {
+    const { client, tables, tokens } = createPhase4MockClient();
+    const adminRow = tables.profiles.find((p) => p.id === ADMIN_ID)!;
+    adminRow.account_status = "SUSPENDED";
+    tokens["token-admin"].app_metadata = { account_status: "ACTIVE", role: "Admin" };
+    tokens["token-admin"].user_metadata = { account_status: "ACTIVE" };
+
+    const resMgmt = await handleAdminManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-management", { action: "dashboard_metrics" }, "token-admin"),
+      { adminClient: client, env },
+    );
+    assertEquals(resMgmt.status, 403);
+    assertEquals((await resMgmt.json()).error.code, "ACCOUNT_SUSPENDED");
+
+    const resRole = await handleAdminUpdateRole(
+      postJson("https://example.supabase.co/functions/v1/admin-update-role", { targetUserId: STUDENT_1_ID, newRole: "Faculty" }, "token-admin"),
+      { adminClient: client, env },
+    );
+    assertEquals(resRole.status, 403);
+    assertEquals((await resRole.json()).error.code, "ACCOUNT_SUSPENDED");
+  }
+
+  // 2. Suspended Faculty rejected
+  {
+    const { client, tables } = createPhase4MockClient();
+    tables.profiles.find((p) => p.id === FACULTY_A_ID)!.account_status = "SUSPENDED";
+    const res = await handleAdminUserManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-user-management", {
+        action: "get_user_details",
+        targetUserId: STUDENT_1_ID,
+      }, "token-faculty-a"),
+      { adminClient: client, env },
+    );
+    assertEquals(res.status, 403);
+    assertEquals((await res.json()).error.code, "ACCOUNT_SUSPENDED");
+  }
+
+  // 3. Missing profile rejected fail-closed
+  {
+    const { client, tables } = createPhase4MockClient();
+    tables.profiles = tables.profiles.filter((p) => p.id !== FACULTY_A_ID);
+    const res = await handleAdminManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-management", { action: "dashboard_metrics" }, "token-faculty-a"),
+      { adminClient: client, env },
+    );
+    assertEquals(res.status, 403);
+    assertEquals((await res.json()).error.code, "PROFILE_NOT_FOUND");
+  }
+
+  // 4. Null and invalid account_status rejected fail-closed
+  for (const badStatus of [null, "", "DISABLED", "PENDING"]) {
+    const { client, tables } = createPhase4MockClient();
+    tables.profiles.find((p) => p.id === ADMIN_ID)!.account_status = badStatus;
+    const res = await handleAdminManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-management", { action: "dashboard_metrics" }, "token-admin"),
+      { adminClient: client, env },
+    );
+    assertEquals(res.status, 403);
+    assertEquals((await res.json()).error.code, "ACCOUNT_INACTIVE");
+  }
+});
+
+Deno.test("Requirement C & G: save_announcement prevents IDOR/course-transfer and list_announcements isolates Faculty visibility", async () => {
+  const { client, tables } = createPhase4MockClient();
+  const env = createTestEnv();
+
+  tables.announcements = [
+    {
+      id: ANN_GLOBAL_ID,
+      title: "Global Published",
+      message: "System-wide update",
+      course_id: null,
+      target_audience: "all",
+      status: "published",
+      created_by: ADMIN_ID,
+      created_at: "2026-12-01T00:00:00Z",
+    },
+    {
+      id: ANN_GLOBAL_DRAFT_ID,
+      title: "Admin Secret Draft",
+      message: "Internal Admin draft",
+      course_id: null,
+      target_audience: "all",
+      status: "draft",
+      created_by: ADMIN_ID,
+      created_at: "2026-12-02T00:00:00Z",
+    },
+    {
+      id: ANN_STUDENT_ROLE_ID,
+      title: "Students Only",
+      message: "Tuition deadline",
+      course_id: null,
+      target_audience: "students",
+      status: "published",
+      created_by: ADMIN_ID,
+      created_at: "2026-12-03T00:00:00Z",
+    },
+    {
+      id: ANN_FAC_A_ID,
+      title: "Course A Published",
+      message: "Week 1 notes",
+      course_id: COURSE_A_ID,
+      target_audience: "course",
+      status: "published",
+      created_by: FACULTY_A_ID,
+      created_at: "2026-12-04T00:00:00Z",
+    },
+    {
+      id: ANN_FAC_B_ID,
+      title: "Course B Published",
+      message: "DB lab notes",
+      course_id: COURSE_B_ID,
+      target_audience: "course",
+      status: "published",
+      created_by: FACULTY_B_ID,
+      created_at: "2026-12-05T00:00:00Z",
+    },
+    {
+      id: ANN_CO_INSTRUCTOR_A_DRAFT_ID,
+      title: "Faculty B Draft on Course A",
+      message: "Unpublished draft",
+      course_id: COURSE_A_ID,
+      target_audience: "course",
+      status: "draft",
+      created_by: FACULTY_B_ID,
+      created_at: "2026-12-06T00:00:00Z",
+    },
+  ];
+  tables.announcement_oversight = [
+    { announcement_id: ANN_GLOBAL_ID, audience_scope: "GLOBAL", target_role: null, batch_id: null, is_published: true },
+    { announcement_id: ANN_GLOBAL_DRAFT_ID, audience_scope: "GLOBAL", target_role: null, batch_id: null, is_published: false },
+    { announcement_id: ANN_STUDENT_ROLE_ID, audience_scope: "ROLE", target_role: "Student", batch_id: null, is_published: true },
+    { announcement_id: ANN_FAC_A_ID, audience_scope: "COURSE", target_role: null, batch_id: null, is_published: true },
+    { announcement_id: ANN_FAC_B_ID, audience_scope: "COURSE", target_role: null, batch_id: null, is_published: true },
+    { announcement_id: ANN_CO_INSTRUCTOR_A_DRAFT_ID, audience_scope: "COURSE", target_role: null, batch_id: null, is_published: false },
+  ];
+
+  // list_announcements: Faculty A sees ONLY Course A published own announcement (no global, no draft, no student-role, no Course B, no other-author draft)
+  const facListRes = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", { action: "list_announcements" }, "token-faculty-a"),
+    { adminClient: client, env },
+  );
+  assertEquals(facListRes.status, 200);
+  const facList = (await facListRes.json()).items as Array<{ id: string }>;
+  assertEquals(facList.map((i) => i.id), [ANN_FAC_A_ID]);
+
+  // list_announcements: Admin sees all 6
+  const adminListRes = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", { action: "list_announcements" }, "token-admin"),
+    { adminClient: client, env },
+  );
+  assertEquals(adminListRes.status, 200);
+  assertEquals((await adminListRes.json()).items.length, 6);
+
+  // Invalid announcement UUID rejected -> 400
+  const badUuidRes = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "save_announcement",
+      announcementId: "not-a-uuid",
+      title: "Updated",
+      message: "Body",
+      courseId: COURSE_A_ID,
+      audienceScope: "COURSE",
+    }, "token-faculty-a"),
+    { adminClient: client, env },
+  );
+  assertEquals(badUuidRes.status, 400);
+
+  // Faculty A tries to hijack global announcement by supplying own courseId -> 403
+  const hijackGlobalRes = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "save_announcement",
+      announcementId: ANN_GLOBAL_ID,
+      title: "Hijacked",
+      message: "Hijacked global",
+      courseId: COURSE_A_ID,
+      audienceScope: "COURSE",
+    }, "token-faculty-a"),
+    { adminClient: client, env },
+  );
+  assertEquals(hijackGlobalRes.status, 403);
+
+  // Faculty A tries to hijack Faculty B's Course B announcement while supplying own COURSE_A_ID -> 403
+  const hijackOtherCourseRes = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "save_announcement",
+      announcementId: ANN_FAC_B_ID,
+      title: "Hijacked B",
+      message: "Hijacked course B",
+      courseId: COURSE_A_ID,
+      audienceScope: "COURSE",
+    }, "token-faculty-a"),
+    { adminClient: client, env },
+  );
+  assertEquals(hijackOtherCourseRes.status, 403);
+
+  // Faculty A tries to edit another Faculty's draft on Course A -> 403
+  const editOtherAuthorRes = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "save_announcement",
+      announcementId: ANN_CO_INSTRUCTOR_A_DRAFT_ID,
+      title: "Hijacked Draft",
+      message: "Overwrite",
+      courseId: COURSE_A_ID,
+      audienceScope: "COURSE",
+    }, "token-faculty-a"),
+    { adminClient: client, env },
+  );
+  assertEquals(editOtherAuthorRes.status, 403);
+
+  // Faculty A updates own Course A announcement -> 200
+  const ownUpdateRes = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "save_announcement",
+      announcementId: ANN_FAC_A_ID,
+      title: "Course A Updated",
+      message: "Updated week 1 notes",
+      courseId: COURSE_A_ID,
+      audienceScope: "COURSE",
+    }, "token-faculty-a"),
+    { adminClient: client, env },
+  );
+  assertEquals(ownUpdateRes.status, 200);
+
+  // Admin updates global announcement -> 200
+  const adminUpdateRes = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "save_announcement",
+      announcementId: ANN_GLOBAL_ID,
+      title: "Global Updated",
+      message: "Updated system notice",
+      audienceScope: "GLOBAL",
+    }, "token-admin"),
+    { adminClient: client, env },
+  );
+  assertEquals(adminUpdateRes.status, 200);
+});
+
+Deno.test("Requirement D & H: mark_alert_read prevents IDOR and create_alert validates enums, UUIDs, and Faculty scope", async () => {
+  const { client, tables } = createPhase4MockClient();
+  const env = createTestEnv();
+
+  tables.management_notifications = [
+    {
+      id: NOTIF_ADMIN_ID,
+      title: "Admin Security Alert",
+      message: "Admin only",
+      alert_type: "SECURITY",
+      severity: "CRITICAL",
+      target_role: "Admin",
+      recipient_user_id: null,
+      course_id: null,
+      batch_id: null,
+      is_read: false,
+      created_at: "2026-12-12T00:00:00Z",
+    },
+    {
+      id: NOTIF_FAC_A_ID,
+      title: "Fac A Alert",
+      message: "For Faculty A",
+      alert_type: "COURSE",
+      severity: "INFO",
+      target_role: "Faculty",
+      recipient_user_id: FACULTY_A_ID,
+      course_id: COURSE_A_ID,
+      batch_id: null,
+      is_read: false,
+      created_at: "2026-12-12T00:00:00Z",
+    },
+    {
+      id: NOTIF_FAC_B_ID,
+      title: "Fac B Alert",
+      message: "For Faculty B",
+      alert_type: "COURSE",
+      severity: "WARNING",
+      target_role: "Faculty",
+      recipient_user_id: FACULTY_B_ID,
+      course_id: COURSE_B_ID,
+      batch_id: null,
+      is_read: false,
+      created_at: "2026-12-12T00:00:00Z",
+    },
+  ];
+
+  // Invalid UUID -> 400
+  const invalidAlertRes = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "mark_alert_read",
+      alertId: "bad-alert-id",
+    }, "token-faculty-a"),
+    { adminClient: client, env },
+  );
+  assertEquals(invalidAlertRes.status, 400);
+
+  // Faculty A cannot mark Faculty B's alert or Admin alert read -> 403
+  const otherFacAlertRes = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "mark_alert_read",
+      alertId: NOTIF_FAC_B_ID,
+    }, "token-faculty-a"),
+    { adminClient: client, env },
+  );
+  assertEquals(otherFacAlertRes.status, 403);
+
+  const adminAlertByFacRes = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "mark_alert_read",
+      alertId: NOTIF_ADMIN_ID,
+    }, "token-faculty-a"),
+    { adminClient: client, env },
+  );
+  assertEquals(adminAlertByFacRes.status, 403);
+
+  // Faculty A CAN mark own alert read -> 200
+  const ownAlertRes = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "mark_alert_read",
+      alertId: NOTIF_FAC_A_ID,
+    }, "token-faculty-a"),
+    { adminClient: client, env },
+  );
+  assertEquals(ownAlertRes.status, 200);
+  assertEquals(tables.management_notifications.find((n) => n.id === NOTIF_FAC_A_ID)!.is_read, true);
+
+  // Admin CAN mark Admin alert read -> 200
+  const adminMarkRes = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "mark_alert_read",
+      alertId: NOTIF_ADMIN_ID,
+    }, "token-admin"),
+    { adminClient: client, env },
+  );
+  assertEquals(adminMarkRes.status, 200);
+
+  // create_alert validation: invalid enum & UUID -> 400
+  const badTypeRes = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "create_alert",
+      title: "Bad Alert",
+      message: "Invalid enum",
+      alertType: "UNKNOWN_TYPE",
+      severity: "INFO",
+    }, "token-admin"),
+    { adminClient: client, env },
+  );
+  assertEquals(badTypeRes.status, 400);
+
+  const badBatchUuidRes = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "create_alert",
+      title: "Bad Batch",
+      message: "Invalid UUID",
+      alertType: "BATCH",
+      severity: "WARNING",
+      batchId: "not-a-uuid",
+    }, "token-admin"),
+    { adminClient: client, env },
+  );
+  assertEquals(badBatchUuidRes.status, 400);
+
+  // Faculty cannot target unassigned batch or Admin role -> 403
+  const unassignedBatchAlert = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "create_alert",
+      title: "Cross Batch",
+      message: "Unauthorized batch",
+      alertType: "BATCH",
+      severity: "INFO",
+      courseId: COURSE_A_ID,
+      batchId: BATCH_B_ID,
+    }, "token-faculty-a"),
+    { adminClient: client, env },
+  );
+  assertEquals(unassignedBatchAlert.status, 403);
+
+  const targetAdminAlert = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "create_alert",
+      title: "Escalate",
+      message: "Targeting Admin",
+      alertType: "COURSE",
+      severity: "WARNING",
+      courseId: COURSE_A_ID,
+      targetRole: "Admin",
+    }, "token-faculty-a"),
+    { adminClient: client, env },
+  );
+  assertEquals(targetAdminAlert.status, 403);
+
+  // Valid Faculty alert -> 200
+  const validFacAlert = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "create_alert",
+      title: "Lab Reminder",
+      message: "Submit Lab 2",
+      alertType: "BATCH",
+      severity: "INFO",
+      courseId: COURSE_A_ID,
+      batchId: BATCH_A_ID,
+      targetRole: "Student",
+    }, "token-faculty-a"),
+    { adminClient: client, env },
+  );
+  assertEquals(validFacAlert.status, 200);
+});
+
+Deno.test("Requirement I: REVIEWER assignment has read-only access and cannot mutate announcements or alerts", async () => {
+  const { client, tables } = createPhase4MockClient();
+  const env = createTestEnv();
+
+  tables.profiles.push({
+    id: REVIEWER_ID,
+    full_name: "Reviewer User",
+    phone: "",
+    bio: "",
+    role: "Faculty",
+    account_status: "ACTIVE",
+    created_at: "2026-12-01T00:00:00Z",
+  });
+  tables.faculty_course_assignments.push({
+    id: "fca-rev",
+    faculty_user_id: REVIEWER_ID,
+    course_id: COURSE_A_ID,
+    assignment_role: "REVIEWER",
+    is_active: true,
+    assigned_at: "2026-12-01T00:00:00Z",
+  });
+
+  // Reviewer CAN read dashboard metrics for assigned course A
+  const dashRes = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", { action: "dashboard_metrics" }, "token-reviewer"),
+    { adminClient: client, env },
+  );
+  assertEquals(dashRes.status, 200);
+  assertEquals((await dashRes.json()).metrics.assignedCoursesCount, 1);
+
+  // Reviewer CANNOT publish announcement or create alert on Course A -> 403
+  const annRes = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "save_announcement",
+      title: "Reviewer Write",
+      message: "Should fail",
+      courseId: COURSE_A_ID,
+      audienceScope: "COURSE",
+    }, "token-reviewer"),
+    { adminClient: client, env },
+  );
+  assertEquals(annRes.status, 403);
+
+  const alertRes = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "create_alert",
+      title: "Reviewer Alert",
+      message: "Should fail",
+      alertType: "COURSE",
+      severity: "INFO",
+      courseId: COURSE_A_ID,
+    }, "token-reviewer"),
+    { adminClient: client, env },
+  );
+  assertEquals(alertRes.status, 403);
+});
+
+Deno.test("Requirement K: user directory paginates beyond page cap and set_account_status compensates partial failures", async () => {
+  const env = createTestEnv();
+
+  // 1. Multi-page directory fetch (5 users across 3 pages with perPage=2 -> simulates >5000-user multi-page traversal)
+  {
+    const extraUsers = [
+      { id: ADMIN_ID, email: "admin@roshani.edu" },
+      { id: FACULTY_A_ID, email: "facultya@roshani.edu" },
+      { id: FACULTY_B_ID, email: "facultyb@roshani.edu" },
+      { id: STUDENT_1_ID, email: "student1@roshani.edu" },
+      { id: STUDENT_2_ID, email: "student2@roshani.edu" },
+    ];
+    const { client } = createPhase4MockClient({ authDirectoryUsers: extraUsers });
+    const res = await handleAdminUserManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-user-management", { action: "list_users", pageSize: 20 }, "token-admin"),
+      { adminClient: client, env, authListPerPage: 2 },
+    );
+    assertEquals(res.status, 200);
+    const json = await res.json();
+    const stu2 = (json.items as Array<{ id: string; email: string }>).find((i) => i.id === STUDENT_2_ID);
+    assertEquals(stu2?.email, "student2@roshani.edu");
+  }
+
+  // 2. Missing profile pre-validation rejects with 404 BEFORE mutating Auth ban_duration
+  {
+    const { client, banCalls } = createPhase4MockClient();
+    const res = await handleAdminUserManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-user-management", {
+        action: "set_account_status",
+        targetUserId: "77777777-7777-4000-8000-777777777777",
+        accountStatus: "SUSPENDED",
+        reason: "Missing profile check",
+      }, "token-admin"),
+      { adminClient: client, env },
+    );
+    assertEquals(res.status, 404);
+    assertEquals(banCalls.length, 0);
+  }
+
+  // 3. Profile DB update failure triggers Auth ban rollback compensation
+  {
+    const { client, banCalls, tables } = createPhase4MockClient({ failProfileStatusUpdate: true });
+    const res = await handleAdminUserManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-user-management", {
+        action: "set_account_status",
+        targetUserId: STUDENT_1_ID,
+        accountStatus: "SUSPENDED",
+        reason: "Simulated DB failure",
+      }, "token-admin"),
+      { adminClient: client, env },
+    );
+    assertEquals(res.status, 500);
+    assertEquals((await res.json()).error.code, "PROFILE_STATUS_UPDATE_FAILED");
+    assertEquals(banCalls.length, 2);
+    assertEquals(banCalls[0].ban_duration, "876000h");
+    assertEquals(banCalls[1].ban_duration, "none");
+    assertEquals(
+      tables.auth_security_audit_logs.some((l) => l.event_type === "USER_STATUS_UPDATE_ROLLED_BACK"),
+      true,
+    );
+  }
+
+  // 4. Compensation rollback failure surfaces STATUS_SYNC_INCONSISTENT + audit alert
+  {
+    const { client, tables } = createPhase4MockClient({
+      failProfileStatusUpdate: true,
+      failAuthUpdateOnCount: 2,
+    });
+    const res = await handleAdminUserManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-user-management", {
+        action: "set_account_status",
+        targetUserId: STUDENT_1_ID,
+        accountStatus: "SUSPENDED",
+        reason: "Simulated double failure",
+      }, "token-admin"),
+      { adminClient: client, env },
+    );
+    assertEquals(res.status, 500);
+    assertEquals((await res.json()).error.code, "STATUS_SYNC_INCONSISTENT");
+    assertEquals(
+      tables.auth_security_audit_logs.some((l) => l.event_type === "USER_STATUS_SYNC_INCONSISTENT"),
+      true,
+    );
+  }
 });

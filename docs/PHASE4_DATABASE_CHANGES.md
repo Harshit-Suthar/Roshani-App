@@ -31,7 +31,7 @@
 | `public.course_oversight_metadata` | `course_id UUID` | `course_id → courses(id) CASCADE`, `owner_faculty_id → profiles(id) SET NULL`, `category_id → course_categories(id) SET NULL`, `publication_status IN ('DRAFT','PUBLISHED','ARCHIVED')` | Admin ALL; Faculty SELECT assigned; Student SELECT `PUBLISHED` |
 | `public.announcement_oversight` | `announcement_id UUID` | `announcement_id → announcements(id) CASCADE`, `batch_id → batches(id) SET NULL`, `audience_scope IN ('GLOBAL','COURSE','BATCH','ROLE')` | Admin ALL; Faculty SELECT assigned; Student SELECT published |
 | `public.management_notifications` | `id UUID` | `recipient_user_id → profiles(id) CASCADE`, `course_id → courses(id) CASCADE`, `batch_id → batches(id) CASCADE` | Admin ALL; Faculty SELECT/UPDATE-read scoped; Student SELECT/UPDATE-read own |
-| `public.admin_organization_settings` | `setting_key TEXT` | Seeded `'default'` row, `default_enrollment_policy IN ('OPEN','ADMIN_APPROVAL','BATCH_ONLY')`, `default_max_batch_size > 0` | Authenticated SELECT non-sensitive fields; Admin ALL |
+| `public.admin_organization_settings` | `setting_key TEXT` | Seeded `'default'` row, `default_enrollment_policy IN ('OPEN','ADMIN_APPROVAL','BATCH_ONLY')`, `default_max_batch_size > 0` | Authenticated SELECT non-sensitive fields; direct writes revoked from `authenticated` (Admin mutations via `admin-management` Edge Function `service_role`) |
 
 ### 1.3 Scoped Faculty RLS on Existing Phase 3 Tables
 - `public.courses`: `courses_faculty_assigned_select`

@@ -103,13 +103,24 @@ DECLARE
     v_enr_cnt INT;
     v_blocked BOOLEAN;
 BEGIN
-    -- Seed profiles (assumes auth.users entries exist or FK deferred; wrap safely for staging)
-    INSERT INTO public.profiles (id, email, full_name, role) VALUES
-        (v_admin, 'rls-admin@test.local', 'Admin', 'Admin'),
-        (v_fac_a, 'rls-faca@test.local',  'Fac A', 'Faculty'),
-        (v_fac_b, 'rls-facb@test.local',  'Fac B', 'Faculty'),
-        (v_stu_1, 'rls-stu1@test.local',  'Stu 1', 'Student'),
-        (v_stu_2, 'rls-stu2@test.local',  'Stu 2', 'Student')
+    -- Seed matching auth.users and public.profiles inside BEGIN ... ROLLBACK
+    INSERT INTO auth.users (
+        id, instance_id, aud, role, email, encrypted_password,
+        email_confirmed_at, created_at, updated_at, raw_app_meta_data, raw_user_meta_data
+    ) VALUES
+        (v_admin, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'p3-rls-admin@test.local', '$2a$10$testplaceholderhash', pg_catalog.now(), pg_catalog.now(), pg_catalog.now(), '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb),
+        (v_fac_a, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'p3-rls-faca@test.local',  '$2a$10$testplaceholderhash', pg_catalog.now(), pg_catalog.now(), pg_catalog.now(), '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb),
+        (v_fac_b, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'p3-rls-facb@test.local',  '$2a$10$testplaceholderhash', pg_catalog.now(), pg_catalog.now(), pg_catalog.now(), '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb),
+        (v_stu_1, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'p3-rls-stu1@test.local',  '$2a$10$testplaceholderhash', pg_catalog.now(), pg_catalog.now(), pg_catalog.now(), '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb),
+        (v_stu_2, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'p3-rls-stu2@test.local',  '$2a$10$testplaceholderhash', pg_catalog.now(), pg_catalog.now(), pg_catalog.now(), '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb)
+    ON CONFLICT (id) DO NOTHING;
+
+    INSERT INTO public.profiles (id, full_name, role) VALUES
+        (v_admin, 'P3 Admin', 'Admin'),
+        (v_fac_a, 'P3 Fac A', 'Faculty'),
+        (v_fac_b, 'P3 Fac B', 'Faculty'),
+        (v_stu_1, 'P3 Stu 1', 'Student'),
+        (v_stu_2, 'P3 Stu 2', 'Student')
     ON CONFLICT (id) DO NOTHING;
 
     INSERT INTO public.courses (id, title, instructor, description, duration, category, status, instructor_id, enrollment_type)

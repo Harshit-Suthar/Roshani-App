@@ -465,7 +465,9 @@ $$;
 REVOKE ALL ON FUNCTION public.is_assigned_to_course(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.is_assigned_to_course(UUID) TO authenticated, service_role;
 
--- Align Phase 3 can_manage_course() with active status & faculty course assignments
+-- Align Phase 3 can_manage_course() with active status & writable faculty assignments.
+-- REVIEWER role in faculty_course_assignments is strictly read-only and MUST NOT gain write,
+-- quiz answer-key (get_quiz_for_staff), or grading (grade_assignment_submission) access.
 CREATE OR REPLACE FUNCTION public.can_manage_course(p_course_id UUID)
 RETURNS BOOLEAN
 LANGUAGE sql
@@ -473,7 +475,35 @@ STABLE
 SECURITY DEFINER
 SET search_path = ''
 AS $$
-    SELECT public.is_admin() OR public.is_assigned_to_course(p_course_id);
+    SELECT public.is_admin()
+        OR (
+            public.is_faculty_or_instructor()
+            AND (
+                EXISTS (
+                    SELECT 1
+                    FROM public.courses c
+                    WHERE c.id = p_course_id
+                      AND c.instructor_id = (SELECT auth.uid())
+                )
+                OR EXISTS (
+                    SELECT 1
+                    FROM public.faculty_course_assignments fca
+                    WHERE fca.faculty_user_id = (SELECT auth.uid())
+                      AND fca.course_id = p_course_id
+                      AND fca.is_active = true
+                      AND fca.assignment_role IN ('PRIMARY', 'CO_INSTRUCTOR')
+                )
+                OR EXISTS (
+                    SELECT 1
+                    FROM public.batch_memberships bm
+                    INNER JOIN public.batches b ON b.id = bm.batch_id
+                    WHERE bm.user_id = (SELECT auth.uid())
+                      AND bm.member_role = 'FACULTY'
+                      AND bm.is_active = true
+                      AND b.course_id = p_course_id
+                )
+            )
+        );
 $$;
 
 REVOKE ALL ON FUNCTION public.can_manage_course(UUID) FROM PUBLIC, anon;
@@ -530,7 +560,7 @@ CREATE POLICY "batches_select_scoped"
         OR EXISTS (
             SELECT 1
             FROM public.batch_memberships bm
-            WHERE bm.batch_id = id
+            WHERE bm.batch_id = batches.id
               AND bm.user_id = (SELECT auth.uid())
               AND bm.is_active = true
         )
@@ -674,7 +704,7 @@ CREATE POLICY "announcement_oversight_admin_all"
     USING (public.is_admin())
     WITH CHECK (public.is_admin());
 
--- Scoped Faculty announcement rights on public.announcements (cannot publish GLOBAL/ROLE)
+-- Scoped Faculty announcement rights on public.announcements (cannot publish GLOBAL/ROLE; REVIEWER is read-only)
 DROP POLICY IF EXISTS "announcements_faculty_scoped_insert" ON public.announcements;
 CREATE POLICY "announcements_faculty_scoped_insert"
     ON public.announcements
@@ -685,7 +715,7 @@ CREATE POLICY "announcements_faculty_scoped_insert"
         AND course_id IS NOT NULL
         AND target_audience = 'course'
         AND created_by = (SELECT auth.uid())
-        AND public.is_assigned_to_course(course_id)
+        AND public.can_manage_course(course_id)
     );
 
 DROP POLICY IF EXISTS "announcements_faculty_scoped_update" ON public.announcements;
@@ -696,13 +726,13 @@ CREATE POLICY "announcements_faculty_scoped_update"
     USING (
         public.is_faculty_or_instructor()
         AND course_id IS NOT NULL
-        AND public.is_assigned_to_course(course_id)
+        AND public.can_manage_course(course_id)
     )
     WITH CHECK (
         public.is_faculty_or_instructor()
         AND course_id IS NOT NULL
         AND target_audience = 'course'
-        AND public.is_assigned_to_course(course_id)
+        AND public.can_manage_course(course_id)
     );
 
 DROP POLICY IF EXISTS "announcements_faculty_scoped_delete" ON public.announcements;
@@ -713,7 +743,7 @@ CREATE POLICY "announcements_faculty_scoped_delete"
     USING (
         public.is_faculty_or_instructor()
         AND course_id IS NOT NULL
-        AND public.is_assigned_to_course(course_id)
+        AND public.can_manage_course(course_id)
     );
 
 -- ---------------------------------------------------------------------------
@@ -816,6 +846,7 @@ ON CONFLICT (setting_key) DO NOTHING;
 
 ALTER TABLE public.admin_organization_settings ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.admin_organization_settings FROM PUBLIC, anon, authenticated;
+-- Non-sensitive read columns only; all Admin mutations go through admin-management Edge Function (service_role)
 GRANT SELECT (
     setting_key,
     organization_name,
@@ -824,7 +855,6 @@ GRANT SELECT (
     maintenance_mode,
     updated_at
 ) ON TABLE public.admin_organization_settings TO authenticated;
-GRANT INSERT, UPDATE, DELETE ON TABLE public.admin_organization_settings TO authenticated;
 GRANT ALL ON TABLE public.admin_organization_settings TO service_role;
 
 DROP POLICY IF EXISTS "admin_org_settings_select" ON public.admin_organization_settings;
@@ -835,16 +865,32 @@ CREATE POLICY "admin_org_settings_select"
     USING (true);
 
 DROP POLICY IF EXISTS "admin_org_settings_admin_write" ON public.admin_organization_settings;
-CREATE POLICY "admin_org_settings_admin_write"
-    ON public.admin_organization_settings
-    FOR ALL
-    TO authenticated
-    USING (public.is_admin())
-    WITH CHECK (public.is_admin());
 
 -- ---------------------------------------------------------------------------
--- 9. Faculty-Scoped Read RLS on Phase 3 Core Learning Tables
+-- 9. Phase 3 Course Write Hardening & Faculty-Scoped Read RLS
 -- ---------------------------------------------------------------------------
+-- Explicitly ensure SUSPENDED Faculty/Instructor accounts cannot insert or update courses
+DROP POLICY IF EXISTS "courses_insert_staff" ON public.courses;
+CREATE POLICY "courses_insert_staff"
+    ON public.courses
+    FOR INSERT
+    TO authenticated
+    WITH CHECK (
+        public.is_admin()
+        OR (
+            public.is_faculty_or_instructor()
+            AND instructor_id = (SELECT auth.uid())
+        )
+    );
+
+DROP POLICY IF EXISTS "courses_update_owner_or_admin" ON public.courses;
+CREATE POLICY "courses_update_owner_or_admin"
+    ON public.courses
+    FOR UPDATE
+    TO authenticated
+    USING (public.can_manage_course(id))
+    WITH CHECK (public.can_manage_course(id));
+
 DROP POLICY IF EXISTS "courses_faculty_assigned_select" ON public.courses;
 CREATE POLICY "courses_faculty_assigned_select"
     ON public.courses
@@ -853,6 +899,46 @@ CREATE POLICY "courses_faculty_assigned_select"
     USING (
         public.is_faculty_or_instructor()
         AND public.is_assigned_to_course(id)
+    );
+
+DROP POLICY IF EXISTS "course_sections_faculty_assigned_select" ON public.course_sections;
+CREATE POLICY "course_sections_faculty_assigned_select"
+    ON public.course_sections
+    FOR SELECT
+    TO authenticated
+    USING (
+        public.is_faculty_or_instructor()
+        AND public.is_assigned_to_course(course_id)
+    );
+
+DROP POLICY IF EXISTS "lessons_faculty_assigned_select" ON public.lessons;
+CREATE POLICY "lessons_faculty_assigned_select"
+    ON public.lessons
+    FOR SELECT
+    TO authenticated
+    USING (
+        public.is_faculty_or_instructor()
+        AND public.is_assigned_to_course(course_id)
+    );
+
+DROP POLICY IF EXISTS "lesson_resources_faculty_assigned_select" ON public.lesson_resources;
+CREATE POLICY "lesson_resources_faculty_assigned_select"
+    ON public.lesson_resources
+    FOR SELECT
+    TO authenticated
+    USING (
+        public.is_faculty_or_instructor()
+        AND public.is_assigned_to_course(course_id)
+    );
+
+DROP POLICY IF EXISTS "quizzes_faculty_assigned_select" ON public.quizzes;
+CREATE POLICY "quizzes_faculty_assigned_select"
+    ON public.quizzes
+    FOR SELECT
+    TO authenticated
+    USING (
+        public.is_faculty_or_instructor()
+        AND public.is_assigned_to_course(course_id)
     );
 
 DROP POLICY IF EXISTS "course_enrollments_faculty_scoped_select" ON public.course_enrollments;

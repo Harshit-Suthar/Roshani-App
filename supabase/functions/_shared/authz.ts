@@ -44,6 +44,7 @@ export function isAllowedRole(userRole: string, allowedRoles: readonly AppRole[]
 export interface AuthContext {
   user: User;
   role: AppRole;
+  accountStatus: "ACTIVE";
   accessToken: string;
   adminClient: SupabaseClient;
 }
@@ -98,9 +99,10 @@ export async function requireAuthenticatedUser(
     );
   }
 
+  // Always verify authoritative role and account_status from public.profiles (never trust JWT metadata).
   const { data: profile, error: profileError } = await adminClient
     .from("profiles")
-    .select("id, role")
+    .select("id, role, account_status")
     .eq("id", userData.user.id)
     .maybeSingle();
 
@@ -112,14 +114,41 @@ export async function requireAuthenticatedUser(
     );
   }
 
-  const roleValue = (profile?.role ?? "Student") as AppRole;
+  if (!profile) {
+    throw new HttpAuthError(
+      403,
+      "PROFILE_NOT_FOUND",
+      "Account profile is missing or not provisioned.",
+    );
+  }
+
+  const rawStatus = (profile as { account_status?: unknown }).account_status;
+  const accountStatus = typeof rawStatus === "string" ? rawStatus.trim().toUpperCase() : "";
+  if (accountStatus === "SUSPENDED") {
+    throw new HttpAuthError(
+      403,
+      "ACCOUNT_SUSPENDED",
+      "This account has been suspended. Contact an administrator.",
+    );
+  }
+  if (accountStatus !== "ACTIVE") {
+    throw new HttpAuthError(
+      403,
+      "ACCOUNT_INACTIVE",
+      "Account status is invalid or inactive.",
+    );
+  }
+
+  const rawRole = (profile as { role?: unknown }).role;
+  const roleValue = typeof rawRole === "string" ? rawRole.trim() : "";
   if (!VALID_ROLES.has(roleValue)) {
     throw new HttpAuthError(403, "INVALID_ROLE", "Account has an unrecognized role.");
   }
 
   return {
     user: userData.user,
-    role: roleValue,
+    role: roleValue as AppRole,
+    accountStatus: "ACTIVE",
     accessToken,
     adminClient,
   };

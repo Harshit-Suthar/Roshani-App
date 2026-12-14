@@ -43,7 +43,7 @@ function createTestEnv(overrides: Record<string, string> = {}): Record<string, s
 }
 
 interface MockDbState {
-  usersByToken: Map<string, { id: string; email: string; role: string }>;
+  usersByToken: Map<string, { id: string; email: string; role: string; account_status?: string; missingProfile?: boolean }>;
   csrfStates: Map<string, {
     state_id: string;
     client_nonce: string;
@@ -100,11 +100,13 @@ interface MockDbState {
 }
 
 function createInitialDbState(): MockDbState {
-  const usersByToken = new Map<string, { id: string; email: string; role: string }>([
-    ["token-student", { id: "11111111-1111-1111-1111-111111111111", email: "student@learnhub.com", role: "Student" }],
-    ["token-faculty", { id: "22222222-2222-2222-2222-222222222222", email: "faculty@learnhub.com", role: "Faculty" }],
-    ["token-admin", { id: "33333333-3333-3333-3333-333333333333", email: "admin@learnhub.com", role: "Admin" }],
-    ["token-attacker", { id: "99999999-9999-9999-9999-999999999999", email: "attacker@learnhub.com", role: "Student" }],
+  const usersByToken = new Map<string, { id: string; email: string; role: string; account_status?: string; missingProfile?: boolean }>([
+    ["token-student", { id: "11111111-1111-1111-1111-111111111111", email: "student@learnhub.com", role: "Student", account_status: "ACTIVE" }],
+    ["token-faculty", { id: "22222222-2222-2222-2222-222222222222", email: "faculty@learnhub.com", role: "Faculty", account_status: "ACTIVE" }],
+    ["token-admin", { id: "33333333-3333-3333-3333-333333333333", email: "admin@learnhub.com", role: "Admin", account_status: "ACTIVE" }],
+    ["token-attacker", { id: "99999999-9999-9999-9999-999999999999", email: "attacker@learnhub.com", role: "Student", account_status: "ACTIVE" }],
+    ["token-suspended", { id: "88888888-8888-8888-8888-888888888888", email: "suspended@learnhub.com", role: "Student", account_status: "SUSPENDED" }],
+    ["token-missing-profile", { id: "77777777-7777-7777-7777-777777777777", email: "noprofile@learnhub.com", role: "Student", missingProfile: true }],
   ]);
 
   return {
@@ -189,7 +191,9 @@ function createMockAdminClient(state: MockDbState): SupabaseClient {
         if (table === "profiles") {
           const id = String(filters.id ?? "");
           const u = findUserById(id);
-          return u ? [{ id: u.id, full_name: u.email, role: u.role }] : [];
+          return u && !u.missingProfile
+            ? [{ id: u.id, full_name: u.email, role: u.role, account_status: u.account_status ?? "ACTIVE" }]
+            : [];
         }
         if (table === "email_otp_challenges") {
           return [...state.otpChallenges.values()]
@@ -1369,4 +1373,32 @@ Deno.test("OAuth callback rejects tampered CSRF state and cross-user login-guard
   );
   assertEquals(crossCheckResp.status, 403);
   assertEquals((await crossCheckResp.json()).error.code, "FORBIDDEN");
+});
+
+Deno.test("auth-token-session enforces ACTIVE account_status and rejects missing profiles fail-closed", async () => {
+  const env = createTestEnv();
+  const db = createInitialDbState();
+  const adminClient = createMockAdminClient(db);
+
+  const suspendedResp = await handleTokenSession(
+    new Request("https://fn.local/auth-token-session", {
+      method: "POST",
+      headers: { Authorization: "Bearer token-suspended" },
+      body: JSON.stringify({ action: "store", refreshToken: "valid-refresh-token-susp", provider: "email" }),
+    }),
+    { adminClient, env },
+  );
+  assertEquals(suspendedResp.status, 403);
+  assertEquals((await suspendedResp.json()).error.code, "ACCOUNT_SUSPENDED");
+
+  const missingProfileResp = await handleTokenSession(
+    new Request("https://fn.local/auth-token-session", {
+      method: "POST",
+      headers: { Authorization: "Bearer token-missing-profile" },
+      body: JSON.stringify({ action: "store", refreshToken: "valid-refresh-token-miss", provider: "email" }),
+    }),
+    { adminClient, env },
+  );
+  assertEquals(missingProfileResp.status, 403);
+  assertEquals((await missingProfileResp.json()).error.code, "PROFILE_NOT_FOUND");
 });

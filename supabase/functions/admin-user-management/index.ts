@@ -32,6 +32,7 @@ export interface AdminUserManagementDeps {
   adminClient?: SupabaseClient;
   env?: Record<string, string | undefined>;
   nowMs?: () => number;
+  authListPerPage?: number;
 }
 
 interface ProfileRow {
@@ -55,23 +56,34 @@ interface AuthUserSummary {
 }
 
 const VALID_ACCOUNT_STATUSES = new Set(["ACTIVE", "SUSPENDED"]);
+const MAX_AUTH_DIRECTORY_PAGES = 2000;
 
 async function fetchAuthUserDirectory(
   adminClient: SupabaseClient,
+  perPageRaw = 200,
 ): Promise<Map<string, AuthUserSummary>> {
   const map = new Map<string, AuthUserSummary>();
+  const perPage = Math.max(1, Math.min(1000, Math.trunc(perPageRaw)));
   let currentPage = 1;
-  const perPage = 200;
 
-  while (currentPage <= 25) {
+  while (currentPage <= MAX_AUTH_DIRECTORY_PAGES) {
     const { data, error } = await adminClient.auth.admin.listUsers({
       page: currentPage,
       perPage,
     });
-    if (error || !data?.users?.length) {
+    if (error) {
+      throw new HttpAuthError(
+        502,
+        "AUTH_DIRECTORY_UNAVAILABLE",
+        "Unable to load authentication user directory.",
+      );
+    }
+    const users = data?.users ?? [];
+    if (users.length === 0) {
       break;
     }
-    for (const u of data.users) {
+    let newlyAdded = 0;
+    for (const u of users) {
       const record = u as unknown as {
         id?: string;
         email?: string;
@@ -80,6 +92,9 @@ async function fetchAuthUserDirectory(
         banned_until?: string | null;
       };
       if (record.id) {
+        if (!map.has(record.id)) {
+          newlyAdded += 1;
+        }
         map.set(record.id, {
           id: record.id,
           email: (record.email ?? "").trim().toLowerCase(),
@@ -89,10 +104,18 @@ async function fetchAuthUserDirectory(
         });
       }
     }
-    if (data.users.length < perPage) {
+    if (users.length < perPage || newlyAdded === 0) {
       break;
     }
     currentPage += 1;
+  }
+
+  if (currentPage > MAX_AUTH_DIRECTORY_PAGES) {
+    throw new HttpAuthError(
+      500,
+      "AUTH_DIRECTORY_PAGE_LIMIT",
+      "Authentication directory exceeded safe pagination limit.",
+    );
   }
   return map;
 }
@@ -205,7 +228,10 @@ export async function handleAdminUserManagement(
         return errorResponse("USER_LIST_FAILED", "Failed to load user profiles.", 500, undefined, req, env);
       }
 
-      const authUsersMap = await fetchAuthUserDirectory(authCtx.adminClient);
+      const authUsersMap = await fetchAuthUserDirectory(
+        authCtx.adminClient,
+        deps.authListPerPage ?? 200,
+      );
       const { data: enrollmentsData } = await authCtx.adminClient
         .from("course_enrollments")
         .select("user_id, course_id");
@@ -304,6 +330,16 @@ export async function handleAdminUserManagement(
       }
 
       const typedProfile = profile as ProfileRow;
+      if (callerGroup !== "Admin" && targetUserId !== authCtx.user.id && typedProfile.role !== "Student") {
+        return errorResponse(
+          "FORBIDDEN_USER_SCOPE",
+          "Faculty may only inspect student details within assigned courses.",
+          403,
+          undefined,
+          req,
+          env,
+        );
+      }
 
       let enrollmentQuery = authCtx.adminClient
         .from("course_enrollments")
@@ -505,13 +541,44 @@ export async function handleAdminUserManagement(
         );
       }
 
+      // 1. Pre-validate target profile and Auth account before mutating Auth state.
+      const { data: existingProfile, error: existingProfileErr } = await authCtx.adminClient
+        .from("profiles")
+        .select("id, full_name, role, account_status")
+        .eq("id", targetUserId)
+        .maybeSingle();
+
+      if (existingProfileErr) {
+        return errorResponse("PROFILE_LOOKUP_FAILED", "Unable to verify target user profile.", 500, undefined, req, env);
+      }
+      if (!existingProfile) {
+        return errorResponse("PROFILE_NOT_FOUND", "Target user profile not found.", 404, undefined, req, env);
+      }
+
+      const { data: authLookup, error: authLookupErr } = await authCtx.adminClient.auth.admin.getUserById(targetUserId);
+      if (authLookupErr || !authLookup?.user) {
+        return errorResponse("AUTH_USER_NOT_FOUND", "Target authentication account not found.", 404, undefined, req, env);
+      }
+
+      const previousProfileStatus =
+        ((existingProfile as { account_status?: string | null }).account_status ?? "ACTIVE").toUpperCase();
+      const previousBanDuration = previousProfileStatus === "SUSPENDED" ? "876000h" : "none";
       const banDuration = accountStatus === "SUSPENDED" ? "876000h" : "none";
+
+      // 2. Apply Auth ban/unban first, then synchronize profile with compensation on failure.
       const { error: authBanErr } = await authCtx.adminClient.auth.admin.updateUserById(
         targetUserId,
         { ban_duration: banDuration } as Record<string, unknown>,
       );
 
       if (authBanErr) {
+        await writeSecurityAuditLog(authCtx.adminClient, {
+          actorUserId: authCtx.user.id,
+          targetUserId,
+          eventType: "USER_STATUS_UPDATE_FAILED",
+          status: "FAILED",
+          metadata: { new_status: accountStatus, reason: "auth_update_failed" },
+        });
         return errorResponse(
           "AUTH_STATUS_UPDATE_FAILED",
           "Unable to update user authentication status.",
@@ -535,7 +602,40 @@ export async function handleAdminUserManagement(
         .maybeSingle();
 
       if (profileUpdateErr || !updatedProfile) {
-        return errorResponse("PROFILE_NOT_FOUND", "Target user profile not found.", 404, undefined, req, env);
+        // Compensate: revert Auth ban state so Auth and database profile never drift out of sync.
+        const { error: rollbackErr } = await authCtx.adminClient.auth.admin.updateUserById(
+          targetUserId,
+          { ban_duration: previousBanDuration } as Record<string, unknown>,
+        );
+        await writeSecurityAuditLog(authCtx.adminClient, {
+          actorUserId: authCtx.user.id,
+          targetUserId,
+          eventType: rollbackErr ? "USER_STATUS_SYNC_INCONSISTENT" : "USER_STATUS_UPDATE_ROLLED_BACK",
+          status: "FAILED",
+          metadata: {
+            new_status: accountStatus,
+            old_status: previousProfileStatus,
+            reason: rollbackErr ? "compensation_failed" : "profile_update_failed_reverted_auth",
+          },
+        });
+        if (rollbackErr) {
+          return errorResponse(
+            "STATUS_SYNC_INCONSISTENT",
+            "Profile status update failed and authentication rollback also failed. Manual reconciliation is required.",
+            500,
+            undefined,
+            req,
+            env,
+          );
+        }
+        return errorResponse(
+          "PROFILE_STATUS_UPDATE_FAILED",
+          "Unable to update user profile status; authentication status change was rolled back.",
+          500,
+          undefined,
+          req,
+          env,
+        );
       }
 
       await writeSecurityAuditLog(authCtx.adminClient, {
@@ -544,6 +644,7 @@ export async function handleAdminUserManagement(
         eventType: "USER_STATUS_UPDATED",
         status: "SUCCESS",
         metadata: {
+          old_status: previousProfileStatus,
           new_status: accountStatus,
           reason: accountStatus === "SUSPENDED" ? reason : "reactivated",
         },
