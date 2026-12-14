@@ -10,7 +10,7 @@ import { hashSha256Hex } from "./security.ts";
 import { handleOAuthInit } from "../auth-oauth-init/index.ts";
 import { handleOAuthCallback } from "../auth-oauth-callback/index.ts";
 import { handleTokenSession } from "../auth-token-session/index.ts";
-import { handleLoginGuard } from "../auth-login-guard/index.ts";
+import { handleLoginGuard, PasswordGrantResult } from "../auth-login-guard/index.ts";
 import { handleOtpSend } from "../auth-otp-send/index.ts";
 import { handleOtpVerify } from "../auth-otp-verify/index.ts";
 import { handleAdminUpdateRole } from "../admin-update-role/index.ts";
@@ -18,6 +18,7 @@ import { handleAdminUpdateRole } from "../admin-update-role/index.ts";
 const TEST_KEY_V1 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 const TEST_KEY_V2 = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=";
 const TEST_CSRF_SECRET = "test-csrf-hmac-secret-at-least-32-bytes-long-012345";
+const VALID_PKCE_CHALLENGE = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE";
 
 function createTestEnv(overrides: Record<string, string> = {}): Record<string, string> {
   return {
@@ -48,6 +49,7 @@ interface MockDbState {
     client_nonce: string;
     provider: string;
     redirect_uri: string;
+    pkce_code_challenge: string | null;
     expires_at: string;
     consumed_at: string | null;
   }>;
@@ -91,6 +93,7 @@ interface MockDbState {
   rateLimits: Map<string, { windowStartMs: number; count: number }>;
   auditLogs: Array<Record<string, unknown>>;
   nextOtpDecision?: { outcome: string; retryAfterSeconds?: number };
+  forceRekeyConflict?: boolean;
   otpVerifySucceeds?: boolean;
   otpVerifyUserId?: string;
   otpVerifyRefreshToken?: string;
@@ -162,12 +165,25 @@ function createMockAdminClient(state: MockDbState): SupabaseClient {
     },
     from(table: string) {
       const filters: Record<string, unknown> = {};
+      const inFilters: Record<string, unknown[]> = {};
       let isNullCol: string | null = null;
       let neqCol: string | null = null;
       let neqVal: unknown = null;
       let pendingInsert: Record<string, unknown> | null = null;
       let pendingUpdate: Record<string, unknown> | null = null;
       let pendingDelete = false;
+
+      const matchesRow = (row: Record<string, unknown>) => {
+        for (const [col, val] of Object.entries(filters)) {
+          if (row[col] !== val) return false;
+        }
+        for (const [col, vals] of Object.entries(inFilters)) {
+          if (!vals.includes(row[col])) return false;
+        }
+        if (isNullCol && row[isNullCol] !== null) return false;
+        if (neqCol && row[neqCol] === neqVal) return false;
+        return true;
+      };
 
       const executeSelect = () => {
         if (table === "profiles") {
@@ -177,14 +193,12 @@ function createMockAdminClient(state: MockDbState): SupabaseClient {
         }
         if (table === "email_otp_challenges") {
           return [...state.otpChallenges.values()]
-            .filter((c) => (!filters.email || c.email === filters.email) && (!isNullCol || (c as Record<string, unknown>)[isNullCol] === null))
+            .filter((c) => matchesRow(c as unknown as Record<string, unknown>))
             .sort((a, b) => b.created_at.localeCompare(a.created_at));
         }
         if (table === "encrypted_auth_tokens") {
           return [...state.tokens.values()].filter((t) =>
-            (!filters.user_id || t.user_id === filters.user_id) &&
-            (!isNullCol || (t as Record<string, unknown>)[isNullCol] === null) &&
-            (!neqCol || (t as Record<string, unknown>)[neqCol] !== neqVal)
+            matchesRow(t as unknown as Record<string, unknown>)
           );
         }
         return [];
@@ -202,6 +216,7 @@ function createMockAdminClient(state: MockDbState): SupabaseClient {
               client_nonce: String(pendingInsert.client_nonce),
               provider: String(pendingInsert.provider),
               redirect_uri: String(pendingInsert.redirect_uri),
+              pkce_code_challenge: (pendingInsert.pkce_code_challenge as string | null) ?? null,
               expires_at: String(pendingInsert.expires_at),
               consumed_at: null,
             };
@@ -231,8 +246,15 @@ function createMockAdminClient(state: MockDbState): SupabaseClient {
           }
         }
         if (pendingDelete) {
-          if (table === "auth_lockouts" && filters.subject_key) {
-            state.lockouts.delete(String(filters.subject_key));
+          if (table === "auth_lockouts") {
+            if (filters.subject_key) {
+              state.lockouts.delete(String(filters.subject_key));
+            }
+            if (inFilters.subject_key) {
+              for (const k of inFilters.subject_key) {
+                state.lockouts.delete(String(k));
+              }
+            }
           }
           if (table === "email_otp_challenges" && filters.id) {
             state.otpChallenges.delete(String(filters.id));
@@ -241,11 +263,16 @@ function createMockAdminClient(state: MockDbState): SupabaseClient {
         }
         if (pendingUpdate) {
           if (table === "encrypted_auth_tokens") {
+            const updated: Array<Record<string, unknown>> = [];
             for (const row of state.tokens.values()) {
-              if ((!filters.user_id || row.user_id === filters.user_id) && (!filters.id || row.id === filters.id)) {
-                if (pendingUpdate.revoked_at) row.revoked_at = String(pendingUpdate.revoked_at);
+              if (matchesRow(row as unknown as Record<string, unknown>)) {
+                if (pendingUpdate.revoked_at) {
+                  row.revoked_at = String(pendingUpdate.revoked_at);
+                }
+                updated.push(row as unknown as Record<string, unknown>);
               }
             }
+            return updated;
           }
           return [];
         }
@@ -270,6 +297,10 @@ function createMockAdminClient(state: MockDbState): SupabaseClient {
         },
         eq(col: string, val: unknown) {
           filters[col] = val;
+          return builder;
+        },
+        in(col: string, vals: unknown[]) {
+          inFilters[col] = vals;
           return builder;
         },
         is(col: string, val: unknown) {
@@ -394,6 +425,30 @@ function createMockAdminClient(state: MockDbState): SupabaseClient {
         row.rotation_count += 1;
         row.rotated_at = nowIso;
         return { data: [{ outcome: "ROTATED", token_family_id: row.token_family_id, rotation_count: row.rotation_count, rotated_at: row.rotated_at }], error: null };
+      }
+
+      if (fn === "rekey_encrypted_auth_token") {
+        if (state.forceRekeyConflict) {
+          return { data: false, error: null };
+        }
+        const recordId = String(params.p_record_id);
+        const userId = String(params.p_user_id);
+        const row = state.tokens.get(recordId);
+        if (
+          !row ||
+          row.user_id !== userId ||
+          row.revoked_at !== null ||
+          row.key_version !== params.p_expected_key_version ||
+          row.rotation_count !== params.p_expected_rotation_count
+        ) {
+          return { data: false, error: null };
+        }
+        row.key_version = String(params.p_new_key_version);
+        row.iv_b64 = String(params.p_new_iv_b64);
+        row.ciphertext_b64 = String(params.p_new_ciphertext_b64);
+        row.aad = String(params.p_new_aad);
+        row.rotated_at = String(params.p_now);
+        return { data: true, error: null };
       }
 
       if (fn === "check_auth_lockout_status") {
@@ -583,6 +638,7 @@ Deno.test("OAuth callback rejects unauthenticated callers, forged userId, forged
     client_nonce: nonce,
     provider: "google",
     redirect_uri: "learnhub://auth-callback",
+    pkce_code_challenge: VALID_PKCE_CHALLENGE,
     expires_at: new Date(nowMs + 300_000).toISOString(),
     consumed_at: null,
   });
@@ -661,6 +717,7 @@ Deno.test("OAuth callback rejects unauthenticated callers, forged userId, forged
     client_nonce: nonce,
     provider: "google",
     redirect_uri: "learnhub://auth-callback",
+    pkce_code_challenge: VALID_PKCE_CHALLENGE,
     expires_at: new Date(nowMs + 300_000).toISOString(),
     consumed_at: null,
   });
@@ -668,7 +725,7 @@ Deno.test("OAuth callback rejects unauthenticated callers, forged userId, forged
     new Request("https://fn.local/auth-oauth-callback", {
       method: "POST",
       headers: { Authorization: "Bearer token-student" },
-      body: JSON.stringify({ state: state2, clientNonce: nonce, refreshToken: "forged-rt" }),
+      body: JSON.stringify({ state: state2, clientNonce: nonce, refreshToken: "forged-rt-token-value" }),
     }),
     {
       adminClient,
@@ -680,10 +737,37 @@ Deno.test("OAuth callback rejects unauthenticated callers, forged userId, forged
   assertEquals(forgedRefreshResp.status, 401);
 });
 
-Deno.test("OAuth init rejects non-allowlisted redirectUri and enforces IP rate limit", async () => {
+Deno.test("OAuth init requires valid PKCE codeChallenge, rejects non-allowlisted redirectUri, and embeds PKCE params", async () => {
   const env = createTestEnv();
   const db = createInitialDbState();
   const adminClient = createMockAdminClient(db);
+
+  const missingChallenge = await handleOAuthInit(
+    new Request("https://fn.local/auth-oauth-init", {
+      method: "POST",
+      body: JSON.stringify({
+        redirectUri: "learnhub://auth-callback",
+        clientNonce: "nonce-1234567890123456",
+      }),
+    }),
+    { adminClient, env },
+  );
+  assertEquals(missingChallenge.status, 400);
+  assertEquals((await missingChallenge.json()).error.code, "PKCE_CHALLENGE_REQUIRED");
+
+  const malformedChallenge = await handleOAuthInit(
+    new Request("https://fn.local/auth-oauth-init", {
+      method: "POST",
+      body: JSON.stringify({
+        redirectUri: "learnhub://auth-callback",
+        clientNonce: "nonce-1234567890123456",
+        codeChallenge: "short",
+      }),
+    }),
+    { adminClient, env },
+  );
+  assertEquals(malformedChallenge.status, 400);
+  assertEquals((await malformedChallenge.json()).error.code, "INVALID_CODE_CHALLENGE");
 
   const badRedirect = await handleOAuthInit(
     new Request("https://fn.local/auth-oauth-init", {
@@ -691,6 +775,7 @@ Deno.test("OAuth init rejects non-allowlisted redirectUri and enforces IP rate l
       body: JSON.stringify({
         redirectUri: "learnhub://evil-redirect",
         clientNonce: "nonce-1234567890123456",
+        codeChallenge: VALID_PKCE_CHALLENGE,
       }),
     }),
     { adminClient, env },
@@ -703,11 +788,15 @@ Deno.test("OAuth init rejects non-allowlisted redirectUri and enforces IP rate l
       body: JSON.stringify({
         redirectUri: "learnhub://auth-callback",
         clientNonce: "nonce-1234567890123456",
+        codeChallenge: VALID_PKCE_CHALLENGE,
       }),
     }),
     { adminClient, env },
   );
   assertEquals(ok.status, 200);
+  const okBody = await ok.json();
+  assertStringIncludes(okBody.authorizationUrl, `code_challenge=${VALID_PKCE_CHALLENGE}`);
+  assertStringIncludes(okBody.authorizationUrl, "code_challenge_method=s256");
 });
 
 Deno.test("admin-update-role enforces strict RBAC without leaking caller role", async () => {
@@ -750,23 +839,61 @@ Deno.test("admin-update-role enforces strict RBAC without leaking caller role", 
   assertEquals(db.usersByToken.get("token-student")?.role, "Faculty");
 });
 
-Deno.test("auth-token-session detects refresh-token reuse and revokes token family", async () => {
+Deno.test("auth-token-session validates tokens, detects reuse, handles key-rotation conflicts, and verifies revoke ownership", async () => {
   const env = createTestEnv();
   const db = createInitialDbState();
   const adminClient = createMockAdminClient(db);
+
+  // Reject malformed short refresh token & unsupported provider
+  const badTokenResp = await handleTokenSession(
+    new Request("https://fn.local/auth-token-session", {
+      method: "POST",
+      headers: { Authorization: "Bearer token-student" },
+      body: JSON.stringify({ action: "store", refreshToken: "short" }),
+    }),
+    { adminClient, env },
+  );
+  assertEquals(badTokenResp.status, 400);
+  assertEquals((await badTokenResp.json()).error.code, "INVALID_REFRESH_TOKEN");
+
+  const badProviderResp = await handleTokenSession(
+    new Request("https://fn.local/auth-token-session", {
+      method: "POST",
+      headers: { Authorization: "Bearer token-student" },
+      body: JSON.stringify({ action: "store", refreshToken: "valid-refresh-token-1", provider: "evil_idp" }),
+    }),
+    { adminClient, env },
+  );
+  assertEquals(badProviderResp.status, 400);
+  assertEquals((await badProviderResp.json()).error.code, "INVALID_PROVIDER");
 
   const storeResp = await handleTokenSession(
     new Request("https://fn.local/auth-token-session", {
       method: "POST",
       headers: { Authorization: "Bearer token-student" },
-      body: JSON.stringify({ action: "store", refreshToken: "rt-1" }),
+      body: JSON.stringify({ action: "store", refreshToken: "valid-refresh-token-1", provider: "email" }),
     }),
     { adminClient, env },
   );
   assertEquals(storeResp.status, 200);
   const { tokenRecordId } = await storeResp.json();
 
-  // Legitimate rotation rt-1 -> rt-2
+  // Key rotation conflict -> 409 KEY_ROTATION_CONFLICT
+  const v2Env = createTestEnv({ TOKEN_ENCRYPTION_KEY: TEST_KEY_V2, TOKEN_ENCRYPTION_KEY_VERSION: "v2" });
+  db.forceRekeyConflict = true;
+  const conflictResp = await handleTokenSession(
+    new Request("https://fn.local/auth-token-session", {
+      method: "POST",
+      headers: { Authorization: "Bearer token-student" },
+      body: JSON.stringify({ action: "rotate_key" }),
+    }),
+    { adminClient, env: v2Env },
+  );
+  assertEquals(conflictResp.status, 409);
+  assertEquals((await conflictResp.json()).error.code, "KEY_ROTATION_CONFLICT");
+  db.forceRekeyConflict = false;
+
+  // Legitimate rotation valid-refresh-token-1 -> valid-refresh-token-2
   const rotate1 = await handleTokenSession(
     new Request("https://fn.local/auth-token-session", {
       method: "POST",
@@ -774,8 +901,8 @@ Deno.test("auth-token-session detects refresh-token reuse and revokes token fami
       body: JSON.stringify({
         action: "rotate",
         tokenRecordId,
-        previousRefreshToken: "rt-1",
-        newRefreshToken: "rt-2",
+        previousRefreshToken: "valid-refresh-token-1",
+        newRefreshToken: "valid-refresh-token-2",
         expectedRotationCount: 0,
       }),
     }),
@@ -783,7 +910,19 @@ Deno.test("auth-token-session detects refresh-token reuse and revokes token fami
   );
   assertEquals(rotate1.status, 200);
 
-  // Replay of old rt-1 triggers TOKEN_REUSE_DETECTED and revokes family
+  // Revoking another user's recordId -> 404 TOKEN_RECORD_NOT_FOUND
+  const crossRevoke = await handleTokenSession(
+    new Request("https://fn.local/auth-token-session", {
+      method: "POST",
+      headers: { Authorization: "Bearer token-attacker" },
+      body: JSON.stringify({ action: "revoke", tokenRecordId }),
+    }),
+    { adminClient, env },
+  );
+  assertEquals(crossRevoke.status, 404);
+  assertEquals((await crossRevoke.json()).error.code, "TOKEN_RECORD_NOT_FOUND");
+
+  // Replay of old valid-refresh-token-1 triggers TOKEN_REUSE_DETECTED and revokes family
   const replay = await handleTokenSession(
     new Request("https://fn.local/auth-token-session", {
       method: "POST",
@@ -791,8 +930,8 @@ Deno.test("auth-token-session detects refresh-token reuse and revokes token fami
       body: JSON.stringify({
         action: "rotate",
         tokenRecordId,
-        previousRefreshToken: "rt-1",
-        newRefreshToken: "rt-evil",
+        previousRefreshToken: "valid-refresh-token-1",
+        newRefreshToken: "valid-refresh-token-evil",
         expectedRotationCount: 0,
       }),
     }),
@@ -802,7 +941,22 @@ Deno.test("auth-token-session detects refresh-token reuse and revokes token fami
   const replayErr = await replay.json();
   assertEquals(replayErr.error.code, "TOKEN_REUSE_DETECTED");
 
-  // Subsequent attempt even with rt-2 is rejected because family was revoked
+  // Revoking an already-revoked record owned by caller returns revoked=true, alreadyRevoked=true, revokedCount=0
+  const idempotentRevoke = await handleTokenSession(
+    new Request("https://fn.local/auth-token-session", {
+      method: "POST",
+      headers: { Authorization: "Bearer token-student" },
+      body: JSON.stringify({ action: "revoke", tokenRecordId }),
+    }),
+    { adminClient, env },
+  );
+  assertEquals(idempotentRevoke.status, 200);
+  const revokeBody = await idempotentRevoke.json();
+  assertEquals(revokeBody.revoked, true);
+  assertEquals(revokeBody.revokedCount, 0);
+  assertEquals(revokeBody.alreadyRevoked, true);
+
+  // Subsequent attempt even with valid-refresh-token-2 is rejected because family was revoked
   const afterRevoke = await handleTokenSession(
     new Request("https://fn.local/auth-token-session", {
       method: "POST",
@@ -810,8 +964,8 @@ Deno.test("auth-token-session detects refresh-token reuse and revokes token fami
       body: JSON.stringify({
         action: "rotate",
         tokenRecordId,
-        previousRefreshToken: "rt-2",
-        newRefreshToken: "rt-3",
+        previousRefreshToken: "valid-refresh-token-2",
+        newRefreshToken: "valid-refresh-token-3",
         expectedRotationCount: 1,
       }),
     }),
@@ -822,13 +976,56 @@ Deno.test("auth-token-session detects refresh-token reuse and revokes token fami
   assertEquals(afterErr.error.code, "TOKEN_REVOKED");
 });
 
-Deno.test("auth-login-guard blocks unauthenticated or cross-user record_success and unlocks after 15m", async () => {
+Deno.test("auth-login-guard blocks record_failure DoS, scopes IP+email 15m lockout on login, and secures checks", async () => {
   const env = createTestEnv();
   const db = createInitialDbState();
   const adminClient = createMockAdminClient(db);
   let nowMs = 1_700_000_000_000;
 
-  // Unauthenticated record_success -> 401
+  const mockVerifyPassword = async (email: string, password: string): Promise<PasswordGrantResult> => {
+    if (email === "student@learnhub.com" && password === "CorrectPass1!") {
+      return {
+        ok: true,
+        status: 200,
+        session: {
+          access_token: "guard-access-token",
+          refresh_token: "guard-refresh-token-1234",
+          expires_in: 3600,
+          token_type: "bearer",
+          user: { id: "11111111-1111-1111-1111-111111111111", email },
+        },
+      };
+    }
+    return {
+      ok: false,
+      status: 400,
+      errorCode: "invalid_credentials",
+      errorMessage: "Invalid login credentials",
+    };
+  };
+
+  // Unauthenticated direct record_failure -> 403 (prevents victim lockout DoS)
+  const dosAttempt = await handleLoginGuard(
+    new Request("https://fn.local/auth-login-guard", {
+      method: "POST",
+      body: JSON.stringify({ email: "student@learnhub.com", action: "record_failure" }),
+    }),
+    { adminClient, env, nowMs: () => nowMs },
+  );
+  assertEquals(dosAttempt.status, 403);
+  assertEquals((await dosAttempt.json()).error.code, "DIRECT_FAILURE_REPORT_FORBIDDEN");
+  assertEquals(db.lockouts.size, 0);
+
+  // Unauthenticated check / record_success -> 401
+  const unauthCheck = await handleLoginGuard(
+    new Request("https://fn.local/auth-login-guard", {
+      method: "POST",
+      body: JSON.stringify({ email: "student@learnhub.com", action: "check" }),
+    }),
+    { adminClient, env, nowMs: () => nowMs },
+  );
+  assertEquals(unauthCheck.status, 401);
+
   const unauthClear = await handleLoginGuard(
     new Request("https://fn.local/auth-login-guard", {
       method: "POST",
@@ -838,7 +1035,7 @@ Deno.test("auth-login-guard blocks unauthenticated or cross-user record_success 
   );
   assertEquals(unauthClear.status, 401);
 
-  // Cross-user record_success -> 403
+  // Cross-user check / record_success -> 403
   const crossUserClear = await handleLoginGuard(
     new Request("https://fn.local/auth-login-guard", {
       method: "POST",
@@ -849,36 +1046,62 @@ Deno.test("auth-login-guard blocks unauthenticated or cross-user record_success 
   );
   assertEquals(crossUserClear.status, 403);
 
-  // 5 failures trigger 429 lockout
+  // 5 failed login attempts from attacker IP 198.51.100.10 trigger 429 lockout for that IP+email
   for (let i = 0; i < 4; i++) {
     const r = await handleLoginGuard(
       new Request("https://fn.local/auth-login-guard", {
         method: "POST",
-        body: JSON.stringify({ email: "student@learnhub.com", action: "record_failure" }),
+        headers: { "x-real-ip": "198.51.100.10" },
+        body: JSON.stringify({ email: "student@learnhub.com", password: "Wrong", action: "login" }),
       }),
-      { adminClient, env, nowMs: () => nowMs },
+      { adminClient, env, nowMs: () => nowMs, verifyPasswordGrant: mockVerifyPassword },
     );
-    assertEquals(r.status, 200);
+    assertEquals(r.status, 401);
   }
   const fifth = await handleLoginGuard(
     new Request("https://fn.local/auth-login-guard", {
       method: "POST",
-      body: JSON.stringify({ email: "student@learnhub.com", action: "record_failure" }),
+      headers: { "x-real-ip": "198.51.100.10" },
+      body: JSON.stringify({ email: "student@learnhub.com", password: "Wrong", action: "login" }),
     }),
-    { adminClient, env, nowMs: () => nowMs },
+    { adminClient, env, nowMs: () => nowMs, verifyPasswordGrant: mockVerifyPassword },
   );
   assertEquals(fifth.status, 429);
 
-  // After 15m + 1ms, check reports unlocked
-  nowMs += 15 * 60_000 + 1;
-  const afterExpiry = await handleLoginGuard(
+  // Legitimate user on a different IP is NOT locked out by attacker's IP attempts
+  const differentIpLogin = await handleLoginGuard(
     new Request("https://fn.local/auth-login-guard", {
       method: "POST",
-      body: JSON.stringify({ email: "student@learnhub.com", action: "check" }),
+      headers: { "x-real-ip": "203.0.113.5" },
+      body: JSON.stringify({ email: "student@learnhub.com", password: "CorrectPass1!", action: "login" }),
     }),
-    { adminClient, env, nowMs: () => nowMs },
+    { adminClient, env, nowMs: () => nowMs, verifyPasswordGrant: mockVerifyPassword },
   );
-  assertEquals(afterExpiry.status, 200);
+  assertEquals(differentIpLogin.status, 200);
+  const diffBody = await differentIpLogin.json();
+  assertEquals(diffBody.authenticated, true);
+
+  // Original locked IP stays blocked during 15m window, then unlocks after 15m + 1ms
+  const stillLocked = await handleLoginGuard(
+    new Request("https://fn.local/auth-login-guard", {
+      method: "POST",
+      headers: { "x-real-ip": "198.51.100.10" },
+      body: JSON.stringify({ email: "student@learnhub.com", password: "CorrectPass1!", action: "login" }),
+    }),
+    { adminClient, env, nowMs: () => nowMs + 5 * 60_000, verifyPasswordGrant: mockVerifyPassword },
+  );
+  assertEquals(stillLocked.status, 429);
+
+  nowMs += 15 * 60_000 + 1;
+  const afterExpiryLogin = await handleLoginGuard(
+    new Request("https://fn.local/auth-login-guard", {
+      method: "POST",
+      headers: { "x-real-ip": "198.51.100.10" },
+      body: JSON.stringify({ email: "student@learnhub.com", password: "CorrectPass1!", action: "login" }),
+    }),
+    { adminClient, env, nowMs: () => nowMs, verifyPasswordGrant: mockVerifyPassword },
+  );
+  assertEquals(afterExpiryLogin.status, 200);
 
   // Verify no plaintext email leaked into audit metadata
   const latestAudit = db.auditLogs[db.auditLogs.length - 1];
@@ -889,11 +1112,24 @@ Deno.test("auth-login-guard blocks unauthenticated or cross-user record_success 
   );
 });
 
-Deno.test("auth-otp-send & auth-otp-verify prevent enumeration, resend abuse, concurrent replay, and refresh_token leakage", async () => {
+Deno.test("auth-otp-send & auth-otp-verify enforce active challenge, prevent enumeration, resend abuse, and refresh_token leakage", async () => {
   const env = createTestEnv();
   const db = createInitialDbState();
   const adminClient = createMockAdminClient(db);
   let nowMs = 1_700_000_000_000;
+
+  // Verifying OTP without an issued active challenge -> 400 OTP_CHALLENGE_NOT_FOUND
+  db.otpVerifySucceeds = true;
+  const unissuedVerify = await handleOtpVerify(
+    new Request("https://fn.local/auth-otp-verify", {
+      method: "POST",
+      body: JSON.stringify({ email: "student@learnhub.com", token: "123456" }),
+    }),
+    { adminClient, env, nowMs: () => nowMs },
+  );
+  assertEquals(unissuedVerify.status, 400);
+  assertEquals((await unissuedVerify.json()).error.code, "OTP_CHALLENGE_NOT_FOUND");
+  db.otpVerifySucceeds = false;
 
   // Dispatch error does not leak internal Supabase message (account enumeration protection)
   const dispatchErrResp = await handleOtpSend(
@@ -926,8 +1162,19 @@ Deno.test("auth-otp-send & auth-otp-verify prevent enumeration, resend abuse, co
   );
   assertEquals(resendTooSoon.status, 429);
 
-  // Successful verification sanitizes session (no refresh_token in body) and rejects replay
+  // Purpose mismatch on verify (signup vs issued login) -> 400 OTP_CHALLENGE_NOT_FOUND
   db.otpVerifySucceeds = true;
+  const wrongPurposeVerify = await handleOtpVerify(
+    new Request("https://fn.local/auth-otp-verify", {
+      method: "POST",
+      body: JSON.stringify({ email: "student@learnhub.com", token: "123456", type: "signup" }),
+    }),
+    { adminClient, env, nowMs: () => nowMs + 10_000 },
+  );
+  assertEquals(wrongPurposeVerify.status, 400);
+  assertEquals((await wrongPurposeVerify.json()).error.code, "OTP_CHALLENGE_NOT_FOUND");
+
+  // Successful verification sanitizes session (no refresh_token in body) and returns tokenRecordId
   const verifyOk = await handleOtpVerify(
     new Request("https://fn.local/auth-otp-verify", {
       method: "POST",
@@ -939,7 +1186,19 @@ Deno.test("auth-otp-send & auth-otp-verify prevent enumeration, resend abuse, co
   const verifyBody = await verifyOk.json();
   assertEquals(verifyBody.session.refresh_token, undefined);
   assertStringIncludes(verifyBody.session.access_token, "otp-access-token");
+  assertFalse(!verifyBody.tokenRecordId);
 
   // Re-encrypting verified token stored encrypted row on backend
   assertEquals(db.tokens.size, 1);
+
+  // Replay verify after challenge consumed -> 400 OTP_CHALLENGE_NOT_FOUND
+  const replayVerify = await handleOtpVerify(
+    new Request("https://fn.local/auth-otp-verify", {
+      method: "POST",
+      body: JSON.stringify({ email: "student@learnhub.com", token: "123456" }),
+    }),
+    { adminClient, env, nowMs: () => nowMs + 11_000 },
+  );
+  assertEquals(replayVerify.status, 400);
+  assertEquals((await replayVerify.json()).error.code, "OTP_CHALLENGE_NOT_FOUND");
 });

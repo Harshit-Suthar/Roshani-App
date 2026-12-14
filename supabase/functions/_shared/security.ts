@@ -59,7 +59,12 @@ export function extractClientIp(req: Request): string {
   const realIp = req.headers.get("x-real-ip")?.trim();
   if (realIp) return realIp;
 
-  const forwarded = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  // Use the rightmost entry appended by the trusted edge proxy rather than leftmost client header.
+  const forwarded = req.headers.get("x-forwarded-for")
+    ?.split(",")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .pop();
   if (forwarded) return forwarded;
 
   return "unknown";

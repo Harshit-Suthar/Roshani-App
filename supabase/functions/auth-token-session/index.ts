@@ -2,6 +2,7 @@ import { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 import { errorResponse, handleCorsPreflight, jsonResponse } from "../_shared/cors.ts";
 import {
   createAdminSupabaseClient,
+  enforceIpRateLimit,
   HttpAuthError,
   requireAuthenticatedUser,
   writeSecurityAuditLog,
@@ -31,6 +32,18 @@ export interface TokenSessionDeps {
   nowMs?: () => number;
 }
 
+const ALLOWED_TOKEN_PROVIDERS = new Set([
+  "supabase",
+  "email",
+  "google",
+  "email_otp",
+  "oauth_or_otp",
+]);
+
+function isWellFormedToken(token: string): boolean {
+  return token.length >= 12 && token.length <= 4096 && !/\s/.test(token);
+}
+
 export async function handleTokenSession(
   req: Request,
   deps: TokenSessionDeps = {},
@@ -48,17 +61,42 @@ export async function handleTokenSession(
       req,
       deps.adminClient ?? createAdminSupabaseClient(env),
     );
+    const nowMs = (deps.nowMs ?? Date.now)();
+    const nowIso = new Date(nowMs).toISOString();
+
+    const rate = await enforceIpRateLimit(authCtx.adminClient, req, "token_session", 30, 60, nowIso);
+    if (!rate.allowed) {
+      return errorResponse(
+        "RATE_LIMITED",
+        "Too many token session requests. Please wait before retrying.",
+        429,
+        { retryAfterSeconds: rate.retryAfterSeconds },
+        req,
+        env,
+      );
+    }
+
     const body = await readJsonBody<TokenSessionRequest>(req);
     const action = body.action ?? "store";
     const keyring = parseKeyringFromEnv(env);
     const activeKey = keyring.keys.get(keyring.activeVersion)!;
-    const nowMs = (deps.nowMs ?? Date.now)();
-    const nowIso = new Date(nowMs).toISOString();
 
     if (action === "store") {
-      const refreshToken = body.refreshToken?.trim();
-      if (!refreshToken) {
-        return errorResponse("MISSING_REFRESH_TOKEN", "refreshToken is required.", 400, undefined, req, env);
+      const refreshToken = body.refreshToken?.trim() ?? "";
+      if (!refreshToken || !isWellFormedToken(refreshToken)) {
+        return errorResponse(
+          "INVALID_REFRESH_TOKEN",
+          "A valid refreshToken is required.",
+          400,
+          undefined,
+          req,
+          env,
+        );
+      }
+
+      const provider = (body.provider ?? "supabase").trim().toLowerCase() || "supabase";
+      if (!ALLOWED_TOKEN_PROVIDERS.has(provider)) {
+        return errorResponse("INVALID_PROVIDER", "Unsupported token provider.", 400, undefined, req, env);
       }
 
       const envelope = await encryptTokenAes256Gcm({
@@ -72,7 +110,6 @@ export async function handleTokenSession(
 
       const ttlSeconds = Math.min(Math.max(60, Number(body.expiresInSeconds ?? 30 * 24 * 3600)), 90 * 24 * 3600);
       const expiresAt = new Date(nowMs + ttlSeconds * 1000).toISOString();
-      const provider = (body.provider ?? "supabase").trim().toLowerCase() || "supabase";
 
       const { data: inserted, error: insertErr } = await authCtx.adminClient
         .from("encrypted_auth_tokens")
@@ -121,7 +158,7 @@ export async function handleTokenSession(
       const newRefreshToken = body.newRefreshToken?.trim() ?? "";
       const previousRefreshToken = body.previousRefreshToken?.trim() ?? "";
 
-      if (!isUuid(recordId) || !newRefreshToken || !previousRefreshToken) {
+      if (!isUuid(recordId) || !isWellFormedToken(newRefreshToken) || !isWellFormedToken(previousRefreshToken)) {
         return errorResponse(
           "MISSING_ROTATION_PARAMS",
           "Valid tokenRecordId, previousRefreshToken, and newRefreshToken are required.",
@@ -229,6 +266,7 @@ export async function handleTokenSession(
       }
 
       let rotatedRows = 0;
+      const conflictedRecordIds: string[] = [];
       for (const row of rows ?? []) {
         const reencrypted = await rotateTokenEncryptionAes256Gcm({
           envelope: {
@@ -261,9 +299,36 @@ export async function handleTokenSession(
         if (rekeyErr) {
           return errorResponse("KEY_ROTATION_UPDATE_FAILED", "Failed to persist rotated encryption key.", 500, undefined, req, env);
         }
-        if (updated) {
+        if (updated === true) {
           rotatedRows++;
+        } else {
+          conflictedRecordIds.push(String(row.id));
         }
+      }
+
+      if (conflictedRecordIds.length > 0) {
+        await writeSecurityAuditLog(authCtx.adminClient, {
+          actorUserId: authCtx.user.id,
+          eventType: "TOKEN_KEY_ROTATION_CONFLICT",
+          status: "FAILED",
+          metadata: {
+            active_key_version: keyring.activeVersion,
+            rotated_records: rotatedRows,
+            conflicted_count: conflictedRecordIds.length,
+          },
+        });
+        return errorResponse(
+          "KEY_ROTATION_CONFLICT",
+          "One or more token records changed concurrently during key rotation.",
+          409,
+          {
+            activeKeyVersion: keyring.activeVersion,
+            rotatedRecords: rotatedRows,
+            conflictedRecords: conflictedRecordIds.length,
+          },
+          req,
+          env,
+        );
       }
 
       return jsonResponse(
@@ -290,22 +355,46 @@ export async function handleTokenSession(
         .eq("user_id", authCtx.user.id)
         .is("revoked_at", null);
 
-      const { error: revokeErr } = recordId
-        ? await query.eq("id", recordId)
-        : await query;
+      const { data: revokedRows, error: revokeErr } = recordId
+        ? await query.eq("id", recordId).select("id")
+        : await query.select("id");
 
       if (revokeErr) {
         return errorResponse("TOKEN_REVOKE_FAILED", "Failed to revoke session tokens.", 500, undefined, req, env);
+      }
+
+      const revokedCount = Array.isArray(revokedRows) ? revokedRows.length : 0;
+      let alreadyRevoked = false;
+
+      if (recordId && revokedCount === 0) {
+        const { data: existingRow, error: lookupErr } = await authCtx.adminClient
+          .from("encrypted_auth_tokens")
+          .select("id, revoked_at")
+          .eq("id", recordId)
+          .eq("user_id", authCtx.user.id)
+          .maybeSingle();
+
+        if (lookupErr) {
+          return errorResponse("TOKEN_REVOKE_FAILED", "Failed to verify token record.", 500, undefined, req, env);
+        }
+        if (!existingRow) {
+          return errorResponse("TOKEN_RECORD_NOT_FOUND", "Token record not found.", 404, undefined, req, env);
+        }
+        alreadyRevoked = true;
       }
 
       await writeSecurityAuditLog(authCtx.adminClient, {
         actorUserId: authCtx.user.id,
         eventType: "TOKEN_REVOKED",
         status: "SUCCESS",
-        metadata: { token_record_id: recordId ?? "all_user_tokens" },
+        metadata: {
+          token_record_id: recordId ?? "all_user_tokens",
+          revoked_count: revokedCount,
+          already_revoked: alreadyRevoked,
+        },
       });
 
-      return jsonResponse({ revoked: true }, 200, {}, req, env);
+      return jsonResponse({ revoked: true, revokedCount, alreadyRevoked }, 200, {}, req, env);
     }
 
     return errorResponse("UNSUPPORTED_ACTION", "Unsupported token session action.", 400, undefined, req, env);

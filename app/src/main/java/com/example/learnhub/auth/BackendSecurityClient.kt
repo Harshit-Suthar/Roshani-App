@@ -1,6 +1,8 @@
 package com.example.learnhub.auth
 
 import com.example.learnhub.BuildConfig
+import io.github.jan.supabase.auth.user.UserInfo
+import io.github.jan.supabase.auth.user.UserSession
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.android.Android
 import io.ktor.client.request.header
@@ -13,6 +15,7 @@ import io.ktor.http.contentType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -28,16 +31,58 @@ data class BackendOAuthCallbackResponse(
     val verified: Boolean,
     val stateId: String,
     val provider: String,
+    val userId: String? = null,
     val encryptedTokenRecordId: String? = null
 )
 
 @Serializable
+data class BackendSessionDto(
+    @SerialName("access_token") val accessToken: String,
+    @SerialName("refresh_token") val refreshToken: String = "",
+    @SerialName("expires_in") val expiresIn: Long = 3600L,
+    @SerialName("token_type") val tokenType: String = "bearer",
+    val user: UserInfo? = null
+) {
+    @OptIn(kotlin.time.ExperimentalTime::class)
+    fun toUserSession(): UserSession = UserSession(
+        accessToken = accessToken,
+        refreshToken = refreshToken,
+        expiresIn = expiresIn,
+        tokenType = tokenType,
+        user = user
+    )
+}
+
+@Serializable
 data class BackendLoginGuardResponse(
     val isLocked: Boolean,
+    val authenticated: Boolean = false,
     val failedAttempts: Int = 0,
     val remainingAttempts: Int = 5,
     val remainingLockoutSeconds: Long = 0L,
-    val lockedUntil: String? = null
+    val lockedUntil: String? = null,
+    val userId: String? = null,
+    val tokenRecordId: String? = null,
+    val keyVersion: String? = null,
+    val rotationCount: Int? = null,
+    val session: BackendSessionDto? = null
+)
+
+@Serializable
+data class BackendOtpSendResponse(
+    val challengeId: String,
+    val expiresAt: String,
+    val resendAvailableAt: String,
+    val cooldownSeconds: Long = 60L,
+    val remainingResends: Int = 5
+)
+
+@Serializable
+data class BackendOtpVerifyResponse(
+    val verified: Boolean,
+    val userId: String,
+    val tokenRecordId: String? = null,
+    val session: BackendSessionDto? = null
 )
 
 @Serializable
@@ -46,7 +91,9 @@ data class BackendTokenSessionResponse(
     val tokenFamilyId: String? = null,
     val keyVersion: String? = null,
     val rotationCount: Int? = null,
-    val revoked: Boolean? = null
+    val revoked: Boolean? = null,
+    val revokedCount: Int? = null,
+    val alreadyRevoked: Boolean? = null
 )
 
 @Serializable
@@ -56,25 +103,44 @@ data class BackendAdminUpdateRoleResponse(
 
 @Serializable
 private data class BackendErrorEnvelope(
-    val error: BackendErrorDetail? = null
+    val error: BackendErrorDetail? = null,
+    val remainingAttempts: Int? = null,
+    val remainingLockoutSeconds: Long? = null
 )
 
 @Serializable
 private data class BackendErrorDetail(
     val code: String = "",
-    val message: String = ""
+    val message: String = "",
+    val details: BackendErrorExtra? = null
+)
+
+@Serializable
+private data class BackendErrorExtra(
+    val retryAfterSeconds: Long? = null,
+    val remainingAttempts: Int? = null,
+    val remainingLockoutSeconds: Long? = null
 )
 
 sealed interface BackendCallResult<out T> {
     data class Success<T>(val data: T) : BackendCallResult<T>
-    data class Rejected(val httpStatus: Int, val code: String, val message: String) : BackendCallResult<Nothing>
+    data class Rejected(
+        val httpStatus: Int,
+        val code: String,
+        val message: String,
+        val retryAfterSeconds: Long? = null,
+        val remainingAttempts: Int? = null,
+        val remainingLockoutSeconds: Long? = null
+    ) : BackendCallResult<Nothing>
+
     data class Unavailable(val message: String) : BackendCallResult<Nothing>
 }
 
 interface BackendAuthSecurityService {
     suspend fun initGoogleOAuth(
         redirectUri: String,
-        clientNonce: String
+        clientNonce: String,
+        codeChallenge: String
     ): BackendCallResult<BackendOAuthInitResponse>
 
     suspend fun verifyOAuthCallback(
@@ -84,12 +150,31 @@ interface BackendAuthSecurityService {
         redirectUri: String
     ): BackendCallResult<BackendOAuthCallbackResponse>
 
+    suspend fun loginWithPasswordGuard(
+        email: String,
+        password: String
+    ): BackendCallResult<BackendLoginGuardResponse> =
+        BackendCallResult.Unavailable("Password login guard is not supported by this backend stub.")
+
     suspend fun checkLoginGuard(
         email: String,
         action: String,
         actionType: String,
         bearerToken: String? = null
     ): BackendCallResult<BackendLoginGuardResponse>
+
+    suspend fun sendEmailOtp(
+        email: String,
+        purpose: String
+    ): BackendCallResult<BackendOtpSendResponse> =
+        BackendCallResult.Unavailable("OTP send service is not supported by this backend stub.")
+
+    suspend fun verifyEmailOtp(
+        email: String,
+        token: String,
+        type: String
+    ): BackendCallResult<BackendOtpVerifyResponse> =
+        BackendCallResult.Unavailable("OTP verify service is not supported by this backend stub.")
 
     suspend fun storeEncryptedToken(
         accessToken: String,
@@ -136,7 +221,8 @@ class SupabaseEdgeSecurityService(
     private data class OAuthInitBody(
         val provider: String = "google",
         val redirectUri: String,
-        val clientNonce: String
+        val clientNonce: String,
+        val codeChallenge: String
     )
 
     @Serializable
@@ -151,7 +237,21 @@ class SupabaseEdgeSecurityService(
     private data class LoginGuardBody(
         val email: String,
         val action: String,
-        val actionType: String
+        val actionType: String,
+        val password: String? = null
+    )
+
+    @Serializable
+    private data class OtpSendBody(
+        val email: String,
+        val purpose: String
+    )
+
+    @Serializable
+    private data class OtpVerifyBody(
+        val email: String,
+        val token: String,
+        val type: String
     )
 
     @Serializable
@@ -173,12 +273,17 @@ class SupabaseEdgeSecurityService(
 
     override suspend fun initGoogleOAuth(
         redirectUri: String,
-        clientNonce: String
+        clientNonce: String,
+        codeChallenge: String
     ): BackendCallResult<BackendOAuthInitResponse> = invokeFunction(
         functionName = "auth-oauth-init",
         bodyJson = json.encodeToString(
             OAuthInitBody.serializer(),
-            OAuthInitBody(redirectUri = redirectUri, clientNonce = clientNonce)
+            OAuthInitBody(
+                redirectUri = redirectUri,
+                clientNonce = clientNonce,
+                codeChallenge = codeChallenge
+            )
         ),
         bearerToken = null
     ) { raw -> json.decodeFromString(BackendOAuthInitResponse.serializer(), raw) }
@@ -206,6 +311,23 @@ class SupabaseEdgeSecurityService(
         ) { raw -> json.decodeFromString(BackendOAuthCallbackResponse.serializer(), raw) }
     }
 
+    override suspend fun loginWithPasswordGuard(
+        email: String,
+        password: String
+    ): BackendCallResult<BackendLoginGuardResponse> = invokeFunction(
+        functionName = "auth-login-guard",
+        bodyJson = json.encodeToString(
+            LoginGuardBody.serializer(),
+            LoginGuardBody(
+                email = email,
+                action = "login",
+                actionType = "password_login",
+                password = password
+            )
+        ),
+        bearerToken = null
+    ) { raw -> json.decodeFromString(BackendLoginGuardResponse.serializer(), raw) }
+
     override suspend fun checkLoginGuard(
         email: String,
         action: String,
@@ -219,6 +341,31 @@ class SupabaseEdgeSecurityService(
         ),
         bearerToken = bearerToken
     ) { raw -> json.decodeFromString(BackendLoginGuardResponse.serializer(), raw) }
+
+    override suspend fun sendEmailOtp(
+        email: String,
+        purpose: String
+    ): BackendCallResult<BackendOtpSendResponse> = invokeFunction(
+        functionName = "auth-otp-send",
+        bodyJson = json.encodeToString(
+            OtpSendBody.serializer(),
+            OtpSendBody(email = email, purpose = purpose)
+        ),
+        bearerToken = null
+    ) { raw -> json.decodeFromString(BackendOtpSendResponse.serializer(), raw) }
+
+    override suspend fun verifyEmailOtp(
+        email: String,
+        token: String,
+        type: String
+    ): BackendCallResult<BackendOtpVerifyResponse> = invokeFunction(
+        functionName = "auth-otp-verify",
+        bodyJson = json.encodeToString(
+            OtpVerifyBody.serializer(),
+            OtpVerifyBody(email = email, token = token, type = type)
+        ),
+        bearerToken = null
+    ) { raw -> json.decodeFromString(BackendOtpVerifyResponse.serializer(), raw) }
 
     override suspend fun storeEncryptedToken(
         accessToken: String,
@@ -328,10 +475,18 @@ class SupabaseEdgeSecurityService(
                     val parsed = runCatching {
                         json.decodeFromString(BackendErrorEnvelope.serializer(), raw)
                     }.getOrNull()
+                    val code = parsed?.error?.code?.takeIf { it.isNotBlank() }
+                        ?: if (status == 429) "ACCOUNT_LOCKED" else "HTTP_$status"
+                    val msg = parsed?.error?.message?.takeIf { it.isNotBlank() }
+                        ?: if (status == 429) "Too many failed attempts. Account locked for 15 minutes."
+                        else raw.ifBlank { "Request rejected ($status)." }
                     BackendCallResult.Rejected(
                         httpStatus = status,
-                        code = parsed?.error?.code ?: "HTTP_$status",
-                        message = parsed?.error?.message ?: raw.ifBlank { "Request rejected ($status)." }
+                        code = code,
+                        message = msg,
+                        retryAfterSeconds = parsed?.error?.details?.retryAfterSeconds,
+                        remainingAttempts = parsed?.remainingAttempts ?: parsed?.error?.details?.remainingAttempts,
+                        remainingLockoutSeconds = parsed?.remainingLockoutSeconds ?: parsed?.error?.details?.remainingLockoutSeconds
                     )
                 }
             }

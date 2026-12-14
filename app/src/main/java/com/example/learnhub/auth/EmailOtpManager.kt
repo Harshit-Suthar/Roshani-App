@@ -1,10 +1,8 @@
 package com.example.learnhub.auth
 
 import io.github.jan.supabase.SupabaseClient
-import io.github.jan.supabase.auth.OtpType
-import io.github.jan.supabase.auth.OtpVerifyResult
 import io.github.jan.supabase.auth.auth
-import io.github.jan.supabase.auth.providers.builtin.OTP
+import io.github.jan.supabase.auth.user.UserInfo
 import io.github.jan.supabase.auth.user.UserSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +40,12 @@ data class OtpChallengeState(
 
 sealed interface OtpGatewaySendOutcome {
     data object Dispatched : OtpGatewaySendOutcome
-    data class RateLimited(val retryAfterSeconds: Long, val message: String) : OtpGatewaySendOutcome
+    data class RateLimited(
+        val retryAfterSeconds: Long,
+        val message: String,
+        val maxResendsReached: Boolean = false,
+        val isLocked: Boolean = false
+    ) : OtpGatewaySendOutcome
     data class Failure(val message: String) : OtpGatewaySendOutcome
 }
 
@@ -50,10 +53,12 @@ sealed interface OtpGatewayVerifyOutcome {
     data class Verified(
         val userId: String,
         val email: String,
-        val session: UserSession?
+        val session: UserSession?,
+        val backendTokenRecordId: String? = null
     ) : OtpGatewayVerifyOutcome
     data class InvalidCode(val message: String) : OtpGatewayVerifyOutcome
     data class Expired(val message: String) : OtpGatewayVerifyOutcome
+    data class LockedOut(val remainingSeconds: Long, val message: String) : OtpGatewayVerifyOutcome
     data class Failure(val message: String) : OtpGatewayVerifyOutcome
 }
 
@@ -64,108 +69,113 @@ interface OtpGateway {
 }
 
 class SupabaseOtpGateway(
-    private val supabaseClientProvider: () -> SupabaseClient
+    private val supabaseClientProvider: () -> SupabaseClient,
+    private val backendSecurityService: BackendAuthSecurityService
 ) : OtpGateway {
 
     override suspend fun sendOtp(email: String, isSignUp: Boolean): OtpGatewaySendOutcome =
-        withContext(Dispatchers.IO) {
-            try {
-                val client = supabaseClientProvider()
-                client.auth.signInWith(OTP) {
-                    this.email = email
-                    this.createUser = isSignUp
-                }
-                OtpGatewaySendOutcome.Dispatched
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                mapSendException(e)
-            }
-        }
+        dispatchViaBackend(email = email, isSignUp = isSignUp)
 
     override suspend fun resendOtp(email: String, isSignUp: Boolean): OtpGatewaySendOutcome =
-        withContext(Dispatchers.IO) {
-            try {
-                val client = supabaseClientProvider()
-                if (isSignUp) {
-                    client.auth.resendEmail(OtpType.Email.SIGNUP, email)
-                } else {
-                    client.auth.signInWith(OTP) {
-                        this.email = email
-                        this.createUser = false
-                    }
-                }
-                OtpGatewaySendOutcome.Dispatched
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                mapSendException(e)
-            }
-        }
+        dispatchViaBackend(email = email, isSignUp = isSignUp)
 
+    private suspend fun dispatchViaBackend(
+        email: String,
+        isSignUp: Boolean
+    ): OtpGatewaySendOutcome = withContext(Dispatchers.IO) {
+        val purpose = if (isSignUp) "signup" else "login"
+        when (val result = backendSecurityService.sendEmailOtp(email = email, purpose = purpose)) {
+            is BackendCallResult.Success -> OtpGatewaySendOutcome.Dispatched
+            is BackendCallResult.Rejected -> {
+                if (result.httpStatus == 429) {
+                    val isLocked = result.code == "ACCOUNT_LOCKED"
+                    val maxResendsReached = result.code == "OTP_MAX_RESENDS_EXCEEDED"
+                    val retryAfter = (
+                        result.retryAfterSeconds
+                            ?: result.remainingLockoutSeconds
+                            ?: if (isLocked) 900L else 60L
+                        ).coerceAtLeast(1L)
+                    OtpGatewaySendOutcome.RateLimited(
+                        retryAfterSeconds = retryAfter,
+                        message = result.message,
+                        maxResendsReached = maxResendsReached,
+                        isLocked = isLocked
+                    )
+                } else {
+                    OtpGatewaySendOutcome.Failure(result.message)
+                }
+            }
+            is BackendCallResult.Unavailable -> OtpGatewaySendOutcome.Failure(
+                "OTP verification service unavailable: ${result.message}"
+            )
+        }
+    }
+
+    @OptIn(kotlin.time.ExperimentalTime::class)
     override suspend fun verifyOtp(
         email: String,
         code: String,
         isSignUp: Boolean
     ): OtpGatewayVerifyOutcome = withContext(Dispatchers.IO) {
-        try {
-            val client = supabaseClientProvider()
-            val otpType = if (isSignUp) OtpType.Email.SIGNUP else OtpType.Email.EMAIL
-            val result = client.auth.verifyEmailOtp(
-                type = otpType,
-                email = email,
-                token = code
-            )
-            when (result) {
-                is OtpVerifyResult.Authenticated -> {
-                    val userId = result.session.user?.id
-                        ?: client.auth.currentUserOrNull()?.id
-                        ?: ""
-                    OtpGatewayVerifyOutcome.Verified(
-                        userId = userId,
-                        email = result.session.user?.email ?: email,
-                        session = result.session
-                    )
+        val type = if (isSignUp) "signup" else "email"
+        when (val result = backendSecurityService.verifyEmailOtp(email = email, token = code, type = type)) {
+            is BackendCallResult.Success -> {
+                val payload = result.data
+                if (!payload.verified || payload.userId.isBlank()) {
+                    return@withContext OtpGatewayVerifyOutcome.Failure("OTP verification returned an incomplete response.")
                 }
-                OtpVerifyResult.VerifiedNoSession -> {
-                    val userId = client.auth.currentUserOrNull()?.id.orEmpty()
-                    OtpGatewayVerifyOutcome.Verified(
-                        userId = userId,
-                        email = email,
-                        session = client.auth.currentSessionOrNull()
-                    )
+                val rawSession = payload.session?.toUserSession()
+                val hydratedSession = rawSession?.let { session ->
+                    if (session.user != null) {
+                        session
+                    } else {
+                        session.copy(
+                            user = UserInfo(
+                                id = payload.userId,
+                                aud = "authenticated",
+                                email = email
+                            )
+                        )
+                    }
+                }
+                if (hydratedSession != null && hydratedSession.accessToken.isNotBlank()) {
+                    try {
+                        supabaseClientProvider().auth.importSession(
+                            session = hydratedSession,
+                            autoRefresh = false
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        return@withContext OtpGatewayVerifyOutcome.Failure(
+                            e.message ?: "Failed to activate verified OTP session."
+                        )
+                    }
+                }
+                OtpGatewayVerifyOutcome.Verified(
+                    userId = payload.userId,
+                    email = hydratedSession?.user?.email ?: email,
+                    session = hydratedSession,
+                    backendTokenRecordId = payload.tokenRecordId
+                )
+            }
+            is BackendCallResult.Rejected -> {
+                when {
+                    result.httpStatus == 410 || result.code == "OTP_EXPIRED" ->
+                        OtpGatewayVerifyOutcome.Expired(result.message)
+                    result.httpStatus == 429 || result.code == "ACCOUNT_LOCKED" ->
+                        OtpGatewayVerifyOutcome.LockedOut(
+                            remainingSeconds = (result.remainingLockoutSeconds ?: result.retryAfterSeconds ?: 900L).coerceAtLeast(1L),
+                            message = result.message
+                        )
+                    result.httpStatus == 401 || result.code == "INVALID_OTP" ->
+                        OtpGatewayVerifyOutcome.InvalidCode(result.message)
+                    else ->
+                        OtpGatewayVerifyOutcome.Failure(result.message)
                 }
             }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (e: Exception) {
-            val msg = e.message.orEmpty()
-            when {
-                msg.contains("expired", ignoreCase = true) ||
-                    msg.contains("otp_expired", ignoreCase = true) ->
-                    OtpGatewayVerifyOutcome.Expired("This OTP has expired. Please request a new code.")
-                msg.contains("invalid", ignoreCase = true) ||
-                    msg.contains("token", ignoreCase = true) ||
-                    msg.contains("otp", ignoreCase = true) ->
-                    OtpGatewayVerifyOutcome.InvalidCode("Invalid verification code.")
-                else ->
-                    OtpGatewayVerifyOutcome.Failure(msg.ifBlank { "OTP verification failed." })
-            }
-        }
-    }
-
-    private fun mapSendException(e: Exception): OtpGatewaySendOutcome {
-        val msg = e.message.orEmpty()
-        return if (msg.contains("rate limit", ignoreCase = true) ||
-            msg.contains("over_email_send_rate_limit", ignoreCase = true) ||
-            msg.contains("security purposes", ignoreCase = true)
-        ) {
-            OtpGatewaySendOutcome.RateLimited(
-                retryAfterSeconds = 60L,
-                message = "Too many OTP requests. Please wait before resending."
-            )
-        } else {
-            OtpGatewaySendOutcome.Failure(msg.ifBlank { "Failed to send OTP." })
+            is BackendCallResult.Unavailable ->
+                OtpGatewayVerifyOutcome.Failure("OTP verification service unavailable: ${result.message}")
         }
     }
 }
@@ -181,7 +191,8 @@ sealed interface OtpActionResult {
     data class Verified(
         val userId: String,
         val email: String,
-        val session: UserSession?
+        val session: UserSession?,
+        val backendTokenRecordId: String? = null
     ) : OtpActionResult
 
     data class InvalidOtp(
@@ -258,7 +269,7 @@ class EmailOtpManager(
             }
 
             val notExpired = existing.expiresAtMs > now
-            if (isResend && notExpired && existing.resendCount >= policy.maxResends) {
+            if (notExpired && existing.resendCount >= policy.maxResends) {
                 val remainingWindowSec = ((existing.expiresAtMs - now + 999L) / 1000L).coerceAtLeast(1L)
                 return OtpActionResult.ResendRestricted(
                     message = "Maximum OTP resends (${policy.maxResends}) reached. Try again after current OTP expires.",
@@ -275,11 +286,20 @@ class EmailOtpManager(
         }
 
         return when (dispatchResult) {
-            is OtpGatewaySendOutcome.RateLimited -> OtpActionResult.ResendRestricted(
-                message = dispatchResult.message,
-                retryAfterSeconds = dispatchResult.retryAfterSeconds,
-                maxResendsReached = false
-            )
+            is OtpGatewaySendOutcome.RateLimited -> {
+                if (dispatchResult.isLocked) {
+                    OtpActionResult.LockedOut(
+                        remainingSeconds = dispatchResult.retryAfterSeconds,
+                        message = dispatchResult.message
+                    )
+                } else {
+                    OtpActionResult.ResendRestricted(
+                        message = dispatchResult.message,
+                        retryAfterSeconds = dispatchResult.retryAfterSeconds,
+                        maxResendsReached = dispatchResult.maxResendsReached
+                    )
+                }
+            }
             is OtpGatewaySendOutcome.Failure -> OtpActionResult.Error(dispatchResult.message)
             OtpGatewaySendOutcome.Dispatched -> {
                 val nextResendCount = if (existing != null && existing.expiresAtMs > now) {
@@ -357,10 +377,15 @@ class EmailOtpManager(
                 OtpActionResult.Verified(
                     userId = outcome.userId,
                     email = outcome.email,
-                    session = outcome.session
+                    session = outcome.session,
+                    backendTokenRecordId = outcome.backendTokenRecordId
                 )
             }
             is OtpGatewayVerifyOutcome.Expired -> OtpActionResult.ExpiredOtp(outcome.message)
+            is OtpGatewayVerifyOutcome.LockedOut -> OtpActionResult.LockedOut(
+                remainingSeconds = outcome.remainingSeconds,
+                message = outcome.message
+            )
             is OtpGatewayVerifyOutcome.InvalidCode -> {
                 when (val next = lockoutManager.recordFailure(ACTION_OTP_VERIFY, normalized)) {
                     is LockoutCheckResult.Locked -> OtpActionResult.LockedOut(

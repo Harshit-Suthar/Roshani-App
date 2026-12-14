@@ -3,6 +3,7 @@ import { errorResponse, handleCorsPreflight, jsonResponse } from "../_shared/cor
 import {
   AuthContext,
   createAdminSupabaseClient,
+  enforceIpRateLimit,
   HttpAuthError,
   requireAuthenticatedUser,
   requireRole,
@@ -19,6 +20,7 @@ interface UpdateRoleRequest {
 export interface AdminUpdateRoleDeps {
   adminClient?: SupabaseClient;
   env?: Record<string, string | undefined>;
+  nowMs?: () => number;
 }
 
 export async function handleAdminUpdateRole(
@@ -39,6 +41,18 @@ export async function handleAdminUpdateRole(
       req,
       deps.adminClient ?? createAdminSupabaseClient(env),
     );
+    const nowIso = new Date((deps.nowMs ?? Date.now)()).toISOString();
+    const rate = await enforceIpRateLimit(authCtx.adminClient, req, "admin_update_role", 20, 60, nowIso);
+    if (!rate.allowed) {
+      return errorResponse(
+        "RATE_LIMITED",
+        "Too many role update requests. Please wait before retrying.",
+        429,
+        { retryAfterSeconds: rate.retryAfterSeconds },
+        req,
+        env,
+      );
+    }
     requireRole(authCtx, ["Admin"]);
 
     const body = await readJsonBody<UpdateRoleRequest>(req);

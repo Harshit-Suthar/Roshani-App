@@ -850,9 +850,12 @@ fun LearnHubApp(
     val backendSecurityService = remember {
         SupabaseEdgeSecurityService()
     }
-    val emailOtpManager = remember(authSecurityStorage, lockoutManager) {
+    val emailOtpManager = remember(authSecurityStorage, lockoutManager, backendSecurityService) {
         EmailOtpManager(
-            gateway = SupabaseOtpGateway { SupabaseClientProvider.client },
+            gateway = SupabaseOtpGateway(
+                supabaseClientProvider = { SupabaseClientProvider.client },
+                backendSecurityService = backendSecurityService
+            ),
             storage = authSecurityStorage,
             lockoutManager = lockoutManager
         )
@@ -893,7 +896,18 @@ fun LearnHubApp(
     LaunchedEffect(incomingOAuthUrl) {
         val rawUrl = incomingOAuthUrl ?: return@LaunchedEffect
         oauthCallbackUrlFlow.value = null
-        val params = OAuthCallbackParams.fromUrlString(rawUrl) ?: return@LaunchedEffect
+        val params = OAuthCallbackParams.fromUrlString(rawUrl)
+        if (params == null || params.hasConflict) {
+            withContext(Dispatchers.IO) {
+                csrfStateManager.clearPending()
+            }
+            val msg = "Invalid or conflicting OAuth callback parameters."
+            authStatusMessage = msg
+            withContext(Dispatchers.Main) {
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
+            return@LaunchedEffect
+        }
         isAuthLoading = true
         try {
             when (val oauthResult = googleOAuthManager.handleOAuthCallback(params)) {
@@ -907,9 +921,15 @@ fun LearnHubApp(
                         }
                         is AuthResult.LockedOut -> {
                             authStatusMessage = authRes.message
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(context, authRes.message, Toast.LENGTH_LONG).show()
+                            }
                         }
                         is AuthResult.Failure -> {
                             authStatusMessage = authRes.message
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(context, authRes.message, Toast.LENGTH_LONG).show()
+                            }
                         }
                     }
                 }
@@ -1280,7 +1300,12 @@ fun LearnHubApp(
                                 is OtpActionResult.Verified -> {
                                     val session = res.session
                                     if (session != null) {
-                                        when (val authRes = authRepository.completeExternalSessionSignIn(session)) {
+                                        when (
+                                            val authRes = authRepository.completeExternalSessionSignIn(
+                                                session = session,
+                                                backendTokenRecordId = res.backendTokenRecordId
+                                            )
+                                        ) {
                                             is AuthResult.Authenticated -> {
                                                 authStatusMessage = null
                                                 currentSupabaseUserId = authRes.supabaseUserId
@@ -1884,7 +1909,7 @@ fun LearnHubApp(
                             val updateResult = authRepository.updateUserRole(
                                 actorRole = userProfile?.role,
                                 targetUser = targetUser,
-                                newRole = normalizeUserRole(newRole)
+                                newRole = newRole
                             )
                             updateResult.onFailure { err ->
                                 withContext(Dispatchers.Main) {
@@ -2339,7 +2364,10 @@ fun OtpVerificationScreen(
 
                 OutlinedTextField(
                     value = email,
-                    onValueChange = { email = it },
+                    onValueChange = {
+                        email = it
+                        otpRequested = false
+                    },
                     label = { Text("Email Address") },
                     leadingIcon = { EmailIcon(tint = SteelBlue) },
                     modifier = Modifier.fillMaxWidth(),
@@ -2351,8 +2379,9 @@ fun OtpVerificationScreen(
 
                 Button(
                     onClick = {
+                        val isResendCall = otpRequested
                         otpRequested = true
-                        onSendOtp(email.trim(), false)
+                        onSendOtp(email.trim(), isResendCall)
                     },
                     enabled = !isLoading && email.isNotBlank(),
                     modifier = Modifier

@@ -49,21 +49,22 @@ Set exclusively on the Supabase backend using `supabase secrets set --env-file s
 3. **Android Manifest & `SupabaseClientProvider`:**
    - `AndroidManifest.xml` registers `learnhub://auth-callback` on `MainActivity` with `android:launchMode="singleTask"`.
    - `SupabaseClientProvider` installs `Auth` with `FlowType.PKCE`, `scheme = "learnhub"`, `host = "auth-callback"`, and `ExternalAuthAction.CustomTabs()`.
-4. **Hardened Callback Security (`auth-oauth-callback`):**
-   - Requires a valid Supabase user JWT (`verify_jwt = true` + `requireAuthenticatedUser`).
-   - Derives `user_id` exclusively from the verified JWT session.
-   - Rejects client-supplied `userId`, `accountId`, `email`, or `providerRefreshToken` with HTTP `403`.
-   - Requires `clientNonce`, verifies HMAC signature + expiry + provider + exact allowlisted `redirectUri`, and consumes the state atomically via `public.consume_oauth_csrf_state(...)`.
+4. **Hardened OAuth PKCE & Callback Security (`auth-oauth-init`, `auth-oauth-callback`):**
+   - `auth-oauth-init` requires a valid PKCE S256 `codeChallenge` (`^[A-Za-z0-9_-]{43,128}$`), binds it to `oauth_csrf_states`, and passes `code_challenge` + `code_challenge_method=s256` to `/auth/v1/authorize`.
+   - `GoogleOAuthManager` invokes `preparePkceOAuth()` once (populating `supabase-kt`'s PKCE `codeVerifier` cache) and fails closed if `auth-oauth-init` or `auth-oauth-callback` is unavailable or returns conflicting callback parameters.
+   - `auth-oauth-callback` requires a valid Supabase user JWT (`verify_jwt = true` + `requireAuthenticatedUser`), derives `user_id` exclusively from the verified JWT session, rejects client-supplied `userId`/`accountId`/`email`/`providerRefreshToken` with HTTP `403`, requires `clientNonce`, verifies HMAC signature + expiry + provider + exact allowlisted `redirectUri`, and consumes the state atomically via `public.consume_oauth_csrf_state(...)`.
 
-## 3. Email OTP Configuration
+## 3. Email OTP & Password Login Guard Configuration
 
 1. In **Supabase Dashboard -> Authentication -> Email Templates**, ensure the **Magic Link / Email OTP** and **Confirm Signup** templates include `{{ .Token }}` (6-digit numeric OTP code).
 2. Set OTP expiry to `600` seconds (10 minutes) in Supabase Auth settings (reflected in `supabase/config.toml`).
-3. Client (`EmailOtpManager`) and backend (`auth-otp-send`, `auth-otp-verify`) enforce:
-   - Atomic resend cooldown (`issue_email_otp_challenge` advisory lock) & max 5 resends per challenge window
-   - 10-minute OTP expiration check & single-use challenge consumption (`record_otp_verification_result`)
+3. Client (`EmailOtpManager` + `SupabaseOtpGateway`) and backend (`auth-otp-send`, `auth-otp-verify`) enforce:
+   - End-to-end backend Edge Function routing (`auth-otp-send` and `auth-otp-verify`) rather than direct unguarded GoTrue OTP calls
+   - Atomic resend cooldown (`issue_email_otp_challenge` advisory lock) & max 5 resends per challenge window (closed against `isResend = false` resets while unexpired)
+   - 10-minute OTP expiration check, active challenge & purpose verification (`OTP_CHALLENGE_NOT_FOUND` on unissued challenges), and single-use challenge consumption (`record_otp_verification_result`)
    - Integration with the 15-minute brute-force lockout policy & IP sliding-window rate limits (`check_ip_rate_limit`)
    - Non-enumerating generic dispatch/verification errors and `refresh_token` stripping from `auth-otp-verify` JSON responses
+4. `auth-login-guard` enforces server-verified password authentication (`action: "login"` scoped by IP + email + distributed per-account burst protection) and rejects direct unauthenticated `action: "record_failure"` calls (`403 DIRECT_FAILURE_REPORT_FORBIDDEN`), while `EncryptedSessionManager` binds local AES-256-GCM sessions to per-user/per-key-version AAD and excludes `learnhub_secure_auth_prefs.xml` and `learnhub_auth_security_prefs.xml` from Android cloud backup/device transfer.
 
 ## 4. Database Migrations & Backend Deployment
 

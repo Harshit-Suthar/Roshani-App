@@ -150,7 +150,16 @@ export function buildTokenAad(
   keyVersion: string,
   purpose = "oauth_refresh",
 ): string {
-  return `roshani:${purpose}:user=${userId}:kv=${keyVersion}`;
+  const cleanUserId = userId.trim();
+  const cleanKeyVersion = keyVersion.trim();
+  const cleanPurpose = purpose.trim();
+  if (!cleanUserId || !cleanKeyVersion || !cleanPurpose) {
+    throw new CryptoSecurityError(
+      "INVALID_AAD_PARAMS",
+      "userId, keyVersion, and purpose are required for AAD binding.",
+    );
+  }
+  return `roshani:${cleanPurpose}:user=${cleanUserId}:kv=${cleanKeyVersion}`;
 }
 
 export async function encryptTokenAes256Gcm(params: {
@@ -204,7 +213,10 @@ export async function decryptTokenAes256Gcm(params: {
   }
 
   const expectedAad = buildTokenAad(expectedUserId, envelope.keyVersion, purpose);
-  if (envelope.aad !== expectedAad) {
+  if (
+    !envelope.aad ||
+    !timingSafeEqual(textEncoder.encode(envelope.aad), textEncoder.encode(expectedAad))
+  ) {
     throw new CryptoSecurityError(
       "AAD_MISMATCH",
       "Encrypted token AAD binding mismatch; ciphertext rejected.",

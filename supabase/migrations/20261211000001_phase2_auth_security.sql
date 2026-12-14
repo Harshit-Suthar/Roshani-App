@@ -67,20 +67,17 @@ $$;
 REVOKE ALL ON FUNCTION public.current_user_role() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.current_user_role() TO authenticated, service_role;
 
--- Reconcile existing policies on public.profiles so permissive legacy policies cannot bypass Phase 2 RLS.
-DO $$
-DECLARE
-    pol RECORD;
-BEGIN
-    FOR pol IN
-        SELECT policyname
-        FROM pg_catalog.pg_policies
-        WHERE schemaname = 'public'
-          AND tablename = 'profiles'
-    LOOP
-        EXECUTE pg_catalog.format('DROP POLICY IF EXISTS %I ON public.profiles', pol.policyname);
-    END LOOP;
-END $$;
+-- Policy reconciliation note:
+-- Do NOT blindly drop unknown production policies via dynamic pg_policies loops.
+-- Drop only explicitly known Phase 2 policies (and audited Supabase starter policy names
+-- if present) idempotently. Before applying to production, inspect live `pg_policies`
+-- on `public.profiles` and verify no legacy permissive UPDATE policies remain.
+DROP POLICY IF EXISTS "profiles_select_own_or_admin" ON public.profiles;
+DROP POLICY IF EXISTS "profiles_insert_own_student" ON public.profiles;
+DROP POLICY IF EXISTS "profiles_update_own_no_role_change" ON public.profiles;
+DROP POLICY IF EXISTS "Public profiles are viewable by everyone." ON public.profiles;
+DROP POLICY IF EXISTS "Users can insert their own profile." ON public.profiles;
+DROP POLICY IF EXISTS "Users can update own profile." ON public.profiles;
 
 -- Self-reads and admin-reads are permitted; anon cannot read profiles.
 CREATE POLICY "profiles_select_own_or_admin"
@@ -130,22 +127,7 @@ REVOKE ALL ON TABLE public.auth_security_audit_logs FROM PUBLIC, anon, authentic
 GRANT SELECT ON TABLE public.auth_security_audit_logs TO authenticated;
 GRANT ALL ON TABLE public.auth_security_audit_logs TO service_role;
 
-DO $$
-DECLARE
-    pol RECORD;
-BEGIN
-    FOR pol IN
-        SELECT policyname
-        FROM pg_catalog.pg_policies
-        WHERE schemaname = 'public'
-          AND tablename = 'auth_security_audit_logs'
-    LOOP
-        EXECUTE pg_catalog.format(
-            'DROP POLICY IF EXISTS %I ON public.auth_security_audit_logs',
-            pol.policyname
-        );
-    END LOOP;
-END $$;
+DROP POLICY IF EXISTS "audit_logs_admin_select" ON public.auth_security_audit_logs;
 
 CREATE POLICY "audit_logs_admin_select"
     ON public.auth_security_audit_logs
@@ -163,11 +145,16 @@ AS $$
 DECLARE
     caller_role TEXT;
     effective_actor UUID;
+    is_direct_dba_session BOOLEAN;
 BEGIN
     caller_role := COALESCE(auth.role(), '');
     effective_actor := COALESCE(
         auth.uid(),
         NULLIF(pg_catalog.current_setting('app.actor_user_id', true), '')::uuid
+    );
+    is_direct_dba_session := (
+        session_user IN ('postgres', 'supabase_admin')
+        AND COALESCE(pg_catalog.current_setting('request.jwt.claims', true), '') = ''
     );
 
     IF TG_OP = 'INSERT' THEN
@@ -176,7 +163,10 @@ BEGIN
                 USING ERRCODE = '22023';
         END IF;
 
-        IF NEW.role <> 'Student' AND caller_role <> 'service_role' AND NOT public.is_admin() THEN
+        IF NEW.role <> 'Student'
+           AND caller_role <> 'service_role'
+           AND NOT is_direct_dba_session
+           AND NOT public.is_admin() THEN
             RAISE EXCEPTION 'Unauthorized role assignment attempted on profile creation'
                 USING ERRCODE = '42501';
         END IF;
@@ -189,7 +179,9 @@ BEGIN
                 USING ERRCODE = '22023';
         END IF;
 
-        IF caller_role <> 'service_role' AND NOT public.is_admin() THEN
+        IF caller_role <> 'service_role'
+           AND NOT is_direct_dba_session
+           AND NOT public.is_admin() THEN
             RAISE EXCEPTION 'Unauthorized role modification attempted for user %', OLD.id
                 USING ERRCODE = '42501';
         END IF;
@@ -208,7 +200,7 @@ BEGIN
             pg_catalog.jsonb_build_object(
                 'old_role', OLD.role,
                 'new_role', NEW.role,
-                'caller_role', caller_role
+                'caller_role', CASE WHEN is_direct_dba_session THEN 'dba_sql' ELSE caller_role END
             )
         );
     END IF;

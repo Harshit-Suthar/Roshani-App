@@ -110,37 +110,60 @@ export async function handleOtpVerify(
       );
     }
 
-    // 2. Check active challenge expiration and per-challenge attempts if tracked.
-    const { data: latestChallenge } = await adminClient
+    // 2. Require an active, unexpired OTP challenge matching email & purpose.
+    const expectedPurpose =
+      type === "signup"
+        ? "signup"
+        : type === "recovery"
+        ? "recovery"
+        : type === "email_change"
+        ? "email_change"
+        : "login";
+
+    const { data: latestChallenge, error: challengeErr } = await adminClient
       .from("email_otp_challenges")
       .select("*")
       .eq("email", email)
+      .eq("purpose", expectedPurpose)
       .is("verified_at", null)
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
 
-    if (latestChallenge) {
-      if (Date.parse(latestChallenge.expires_at) <= nowMs) {
-        return errorResponse(
-          "OTP_EXPIRED",
-          "This verification code has expired. Please request a new OTP.",
-          410,
-          undefined,
-          req,
-          env,
-        );
-      }
-      if ((latestChallenge.failed_attempts ?? 0) >= bfPolicy.maxFailedAttempts) {
-        return errorResponse(
-          "ACCOUNT_LOCKED",
-          "Maximum OTP attempts exceeded for this code. Please wait 15 minutes and request a new OTP.",
-          429,
-          undefined,
-          req,
-          env,
-        );
-      }
+    if (challengeErr) {
+      return errorResponse("OTP_VERIFY_ERROR", "Unable to verify OTP challenge.", 500, undefined, req, env);
+    }
+
+    if (!latestChallenge) {
+      return errorResponse(
+        "OTP_CHALLENGE_NOT_FOUND",
+        "No active verification code found. Please request a new OTP.",
+        400,
+        undefined,
+        req,
+        env,
+      );
+    }
+
+    if (Date.parse(latestChallenge.expires_at) <= nowMs) {
+      return errorResponse(
+        "OTP_EXPIRED",
+        "This verification code has expired. Please request a new OTP.",
+        410,
+        undefined,
+        req,
+        env,
+      );
+    }
+    if ((latestChallenge.failed_attempts ?? 0) >= bfPolicy.maxFailedAttempts) {
+      return errorResponse(
+        "ACCOUNT_LOCKED",
+        "Maximum OTP attempts exceeded for this code. Please wait 15 minutes and request a new OTP.",
+        429,
+        undefined,
+        req,
+        env,
+      );
     }
 
     // 3. Verify OTP with Supabase Auth.
@@ -157,7 +180,7 @@ export async function handleOtpVerify(
         "record_otp_verification_result",
         {
           p_email: email,
-          p_challenge_id: latestChallenge?.id ?? null,
+          p_challenge_id: latestChallenge.id,
           p_success: false,
           p_max_attempts: bfPolicy.maxFailedAttempts,
           p_lockout_seconds: lockoutSeconds,
@@ -210,7 +233,7 @@ export async function handleOtpVerify(
       "record_otp_verification_result",
       {
         p_email: email,
-        p_challenge_id: latestChallenge?.id ?? null,
+        p_challenge_id: latestChallenge.id,
         p_success: true,
         p_max_attempts: bfPolicy.maxFailedAttempts,
         p_lockout_seconds: lockoutSeconds,
@@ -234,6 +257,7 @@ export async function handleOtpVerify(
     }
 
     // Encrypt refresh token server-side and verify DB persistence succeeds.
+    let tokenRecordId: string | null = null;
     if (verifyData.session?.refresh_token) {
       const keyring = parseKeyringFromEnv(env);
       const activeKey = keyring.keys.get(keyring.activeVersion)!;
@@ -246,7 +270,7 @@ export async function handleOtpVerify(
       });
       const currentTokenHash = await hashSha256Hex(verifyData.session.refresh_token);
 
-      const { error: tokenStoreErr } = await adminClient
+      const { data: tokenRow, error: tokenStoreErr } = await adminClient
         .from("encrypted_auth_tokens")
         .insert({
           user_id: verifyData.user.id,
@@ -258,11 +282,14 @@ export async function handleOtpVerify(
           aad: envelope.aad,
           current_token_hash: currentTokenHash,
           expires_at: new Date(nowMs + 30 * 24 * 3600 * 1000).toISOString(),
-        });
+        })
+        .select("id")
+        .single();
 
-      if (tokenStoreErr) {
+      if (tokenStoreErr || !tokenRow) {
         return errorResponse("TOKEN_STORE_FAILED", "Failed to secure OTP session.", 500, undefined, req, env);
       }
+      tokenRecordId = tokenRow.id;
     }
 
     await writeSecurityAuditLog(adminClient, {
@@ -276,6 +303,7 @@ export async function handleOtpVerify(
       {
         verified: true,
         userId: verifyData.user.id,
+        tokenRecordId,
         session: sanitizeSessionForClient(verifyData.session as Record<string, unknown> | null | undefined),
       },
       200,

@@ -9,6 +9,9 @@ import com.example.learnhub.auth.BackendCallResult
 import com.example.learnhub.auth.BackendLoginGuardResponse
 import com.example.learnhub.auth.BackendOAuthCallbackResponse
 import com.example.learnhub.auth.BackendOAuthInitResponse
+import com.example.learnhub.auth.BackendOtpSendResponse
+import com.example.learnhub.auth.BackendOtpVerifyResponse
+import com.example.learnhub.auth.BackendSessionDto
 import com.example.learnhub.auth.BackendTokenSessionResponse
 import com.example.learnhub.auth.BruteForceLockoutManager
 import com.example.learnhub.auth.BruteForcePolicy
@@ -31,14 +34,19 @@ import com.example.learnhub.auth.OtpGatewaySendOutcome
 import com.example.learnhub.auth.OtpGatewayVerifyOutcome
 import com.example.learnhub.auth.OtpPolicy
 import com.example.learnhub.auth.SessionRefreshResult
+import com.example.learnhub.auth.SupabaseOtpGateway
 import com.example.learnhub.auth.TamperedTokenException
 import com.example.learnhub.auth.UnauthorizedRoleChangeException
 import com.example.learnhub.data.SupabaseProfile
 import com.example.learnhub.data.UserDao
 import com.example.learnhub.data.UserEntity
+import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.user.UserInfo
 import io.github.jan.supabase.auth.user.UserSession
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
@@ -55,6 +63,8 @@ import kotlin.time.Instant
 
 @OptIn(kotlin.time.ExperimentalTime::class)
 class AuthSecurityTest {
+
+    private val testPkceChallenge = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE"
 
     private class FakeUserDao : UserDao {
         private val users = MutableStateFlow<List<UserEntity>>(emptyList())
@@ -144,11 +154,19 @@ class AuthSecurityTest {
     )
 
     private class FakeBackendSecurityService : BackendAuthSecurityService {
+        var unavailableOAuthInit = false
+        var unavailableOAuthCallback = false
         var failOAuthCallbackAsRejected = false
         var oauthRejectCode = "CSRF_SIGNATURE_MISMATCH"
+        var lastCodeChallenge: String? = null
         var backendLocked = false
+        var usePasswordGuardEndpoint = false
+        var passwordGuardResponse: BackendCallResult<BackendLoginGuardResponse>? = null
+        var otpSendResponse: BackendCallResult<BackendOtpSendResponse>? = null
+        var otpVerifyResponse: BackendCallResult<BackendOtpVerifyResponse>? = null
         var rejectRoleUpdateAs403 = false
         var unavailableRoleUpdate = false
+        var throwCancellationOnRoleUpdate = false
         var confirmRoleUpdated = true
         var rejectRotateWithReuse = false
         val rotatedRecords = mutableListOf<RotateInvocation>()
@@ -160,13 +178,18 @@ class AuthSecurityTest {
 
         override suspend fun initGoogleOAuth(
             redirectUri: String,
-            clientNonce: String
+            clientNonce: String,
+            codeChallenge: String
         ): BackendCallResult<BackendOAuthInitResponse> {
+            lastCodeChallenge = codeChallenge
+            if (unavailableOAuthInit) {
+                return BackendCallResult.Unavailable("Edge Function unavailable.")
+            }
             return BackendCallResult.Success(
                 BackendOAuthInitResponse(
                     state = issuedState,
                     expiresAtMs = expiresAtMs,
-                    authorizationUrl = "https://example.supabase.co/auth/v1/authorize?provider=google&state=$issuedState"
+                    authorizationUrl = "https://example.supabase.co/auth/v1/authorize?provider=google&state=$issuedState&code_challenge=$codeChallenge"
                 )
             )
         }
@@ -178,6 +201,9 @@ class AuthSecurityTest {
             redirectUri: String
         ): BackendCallResult<BackendOAuthCallbackResponse> {
             verifiedOAuthAccessTokens += accessToken
+            if (unavailableOAuthCallback) {
+                return BackendCallResult.Unavailable("OAuth callback endpoint unreachable.")
+            }
             if (accessToken.isBlank()) {
                 return BackendCallResult.Rejected(401, "MISSING_TOKEN", "Access token required.")
             }
@@ -192,6 +218,17 @@ class AuthSecurityTest {
                     encryptedTokenRecordId = "rec-1"
                 )
             )
+        }
+
+        override suspend fun loginWithPasswordGuard(
+            email: String,
+            password: String
+        ): BackendCallResult<BackendLoginGuardResponse> {
+            if (!usePasswordGuardEndpoint) {
+                return BackendCallResult.Unavailable("Fallback to FakeAuthBackendGateway enabled for unit test.")
+            }
+            return passwordGuardResponse
+                ?: BackendCallResult.Rejected(401, "INVALID_CREDENTIALS", "Invalid email or password.", remainingAttempts = 4)
         }
 
         override suspend fun checkLoginGuard(
@@ -213,6 +250,29 @@ class AuthSecurityTest {
             } else {
                 BackendCallResult.Success(BackendLoginGuardResponse(isLocked = false))
             }
+        }
+
+        override suspend fun sendEmailOtp(
+            email: String,
+            purpose: String
+        ): BackendCallResult<BackendOtpSendResponse> {
+            return otpSendResponse ?: BackendCallResult.Success(
+                BackendOtpSendResponse(
+                    challengeId = "chal-1",
+                    expiresAt = "2026-12-14T12:00:00Z",
+                    resendAvailableAt = "2026-12-14T11:51:00Z",
+                    cooldownSeconds = 60L,
+                    remainingResends = 5
+                )
+            )
+        }
+
+        override suspend fun verifyEmailOtp(
+            email: String,
+            token: String,
+            type: String
+        ): BackendCallResult<BackendOtpVerifyResponse> {
+            return otpVerifyResponse ?: BackendCallResult.Rejected(401, "INVALID_OTP", "Invalid verification code.")
         }
 
         override suspend fun storeEncryptedToken(
@@ -256,7 +316,7 @@ class AuthSecurityTest {
             tokenRecordId: String?
         ): BackendCallResult<BackendTokenSessionResponse> {
             revokedTokens += accessToken
-            return BackendCallResult.Success(BackendTokenSessionResponse(revoked = true))
+            return BackendCallResult.Success(BackendTokenSessionResponse(revoked = true, revokedCount = 1))
         }
 
         override suspend fun adminUpdateUserRole(
@@ -264,6 +324,9 @@ class AuthSecurityTest {
             targetUserId: String,
             newRole: String
         ): BackendCallResult<BackendAdminUpdateRoleResponse> {
+            if (throwCancellationOnRoleUpdate) {
+                throw CancellationException("role update cancelled")
+            }
             if (unavailableRoleUpdate) {
                 return BackendCallResult.Unavailable("Authorization service unreachable.")
             }
@@ -277,8 +340,12 @@ class AuthSecurityTest {
     private inner class FakeAuthBackendGateway : AuthBackendGateway {
         var nextLoginError: Exception? = null
         var nextSignUpError: Exception? = null
+        var nextLoadStorageError: Exception? = null
+        var nextRefreshError: Exception? = null
+        var refreshDelayMs: Long = 0L
         var activeSession: UserSession? = null
         var refreshedSession: UserSession? = null
+        var refreshedSessionsQueue = ArrayDeque<UserSession>()
         var loadFromStorageResult = false
         var signOutError: Exception? = null
         var signOutCalls = 0
@@ -306,10 +373,23 @@ class AuthSecurityTest {
 
         override suspend fun currentSession(): UserSession? = activeSession
 
-        override suspend fun loadSessionFromStorage(): Boolean = loadFromStorageResult
+        override suspend fun importSession(session: UserSession) {
+            activeSession = session
+        }
+
+        override suspend fun loadSessionFromStorage(): Boolean {
+            nextLoadStorageError?.let { throw it }
+            return loadFromStorageResult
+        }
 
         override suspend fun refreshCurrentSession(): UserSession? {
-            val next = refreshedSession ?: return null
+            if (refreshDelayMs > 0L) delay(refreshDelayMs)
+            nextRefreshError?.let { throw it }
+            val next = if (refreshedSessionsQueue.isNotEmpty()) {
+                refreshedSessionsQueue.removeFirst()
+            } else {
+                refreshedSession ?: return null
+            }
             activeSession = next
             return next
         }
@@ -356,7 +436,7 @@ class AuthSecurityTest {
         var localSignOutCount = 0
         val gateway = object : GoogleOAuthGateway {
             override fun buildSupabaseGoogleAuthorizeUrl(redirectToWithState: String): String =
-                "https://auth.example.com?redirect_to=$redirectToWithState"
+                "https://auth.example.com?redirect_to=$redirectToWithState&code_challenge=$testPkceChallenge&code_challenge_method=s256"
 
             override suspend fun exchangePkceCodeForSession(code: String): UserSession {
                 assertEquals("pkce-code-123", code)
@@ -375,6 +455,7 @@ class AuthSecurityTest {
         val manager = GoogleOAuthManager(csrfManager, backend, gateway)
         val launch = manager.prepareGoogleOAuthLaunch()
         assertEquals("hmac-signed-state-abc", launch.state)
+        assertEquals(testPkceChallenge, backend.lastCodeChallenge)
 
         val callback = OAuthCallbackParams.fromUrlString(
             "learnhub://auth-callback?code=pkce-code-123&csrf_state=hmac-signed-state-abc"
@@ -409,6 +490,85 @@ class AuthSecurityTest {
     }
 
     @Test
+    fun googleOAuth_failsClosedOnBackendUnavailable_missingPkce_andConflictingCallbackParams() = runBlocking {
+        val now = 1_700_000_000_000L
+        val storage = InMemoryKeyValueStorage()
+        val csrfManager = OAuthCsrfStateManager(storage = storage, clock = { now })
+        val backend = FakeBackendSecurityService().apply {
+            issuedState = "hmac-state-failclosed"
+            expiresAtMs = now + 300_000L
+        }
+        var pkceExchanges = 0
+        var localSignOuts = 0
+        var returnChallenge = testPkceChallenge
+        val gateway = object : GoogleOAuthGateway {
+            override fun buildSupabaseGoogleAuthorizeUrl(redirectToWithState: String): String =
+                "https://auth.example.com?redirect_to=$redirectToWithState&code_challenge=$returnChallenge"
+
+            override suspend fun exchangePkceCodeForSession(code: String): UserSession {
+                pkceExchanges++
+                return buildSession("uid-fc", "fc@learnhub.com", "at-fc", "rt-fc")
+            }
+
+            override suspend fun signInWithIdToken(idToken: String, nonce: String?) =
+                buildSession("uid-fc", "fc@learnhub.com", "at-fc", "rt-fc")
+
+            override suspend fun signOutLocal() {
+                localSignOuts++
+            }
+        }
+        val manager = GoogleOAuthManager(csrfManager, backend, gateway)
+
+        // 1. Missing/malformed PKCE code_challenge throws SecurityException
+        returnChallenge = "too-short"
+        var pkceRejected = false
+        try {
+            manager.prepareGoogleOAuthLaunch()
+        } catch (_: SecurityException) {
+            pkceRejected = true
+        }
+        assertTrue("Malformed PKCE code_challenge must fail closed", pkceRejected)
+        returnChallenge = testPkceChallenge
+
+        // 2. Backend init Unavailable must fail closed (never downgrade to local nonce state)
+        backend.unavailableOAuthInit = true
+        var initFailedClosed = false
+        try {
+            manager.prepareGoogleOAuthLaunch()
+        } catch (_: SecurityException) {
+            initFailedClosed = true
+        }
+        assertTrue("Backend unavailable during OAuth init must fail closed", initFailedClosed)
+        backend.unavailableOAuthInit = false
+
+        // 3. Conflicting query/fragment callback params rejected before PKCE exchange
+        manager.prepareGoogleOAuthLaunch()
+        val conflictParams = OAuthCallbackParams.fromUrlString(
+            "learnhub://auth-callback?code=c1&code=c2&csrf_state=hmac-state-failclosed"
+        )!!
+        assertTrue(conflictParams.hasConflict)
+        val conflictRes = manager.handleOAuthCallback(conflictParams)
+        assertTrue(conflictRes is GoogleOAuthResult.Failure)
+        assertEquals("INVALID_CALLBACK_PARAMS", (conflictRes as GoogleOAuthResult.Failure).code)
+        assertEquals(0, pkceExchanges)
+
+        val dualStateConflict = OAuthCallbackParams.fromUrlString(
+            "learnhub://auth-callback?code=c1&csrf_state=s1&state=s2"
+        )!!
+        assertTrue(dualStateConflict.hasConflict)
+
+        // 4. Backend verifyOAuthCallback Unavailable must fail closed AND signOutLocal()
+        manager.prepareGoogleOAuthLaunch()
+        backend.unavailableOAuthCallback = true
+        val callbackUnavailableRes = manager.handleOAuthCallback(
+            OAuthCallbackParams("learnhub", "auth-callback", code = "pkce-code", state = "hmac-state-failclosed")
+        )
+        assertTrue(callbackUnavailableRes is GoogleOAuthResult.Failure)
+        assertEquals("OAUTH_BACKEND_UNAVAILABLE", (callbackUnavailableRes as GoogleOAuthResult.Failure).code)
+        assertEquals(1, localSignOuts)
+    }
+
+    @Test
     fun invalidCsrfState_missingTamperedExpiredAndReplayed_allRejected() = runBlocking {
         var now = 1_700_000_000_000L
         val storage = InMemoryKeyValueStorage()
@@ -419,7 +579,8 @@ class AuthSecurityTest {
         }
         var pkceExchanges = 0
         val gateway = object : GoogleOAuthGateway {
-            override fun buildSupabaseGoogleAuthorizeUrl(redirectToWithState: String) = ""
+            override fun buildSupabaseGoogleAuthorizeUrl(redirectToWithState: String) =
+                "https://auth.example.com?redirect_to=$redirectToWithState&code_challenge=$testPkceChallenge"
             override suspend fun exchangePkceCodeForSession(code: String): UserSession {
                 pkceExchanges++
                 return buildSession("u", "u@learnhub.com", "a", "r")
@@ -511,6 +672,11 @@ class AuthSecurityTest {
         assertTrue(maxResendBlocked is OtpActionResult.ResendRestricted)
         assertTrue((maxResendBlocked as OtpActionResult.ResendRestricted).maxResendsReached)
 
+        // Calling sendOtp with isResend=false must NOT bypass maxResends while challenge is unexpired
+        val bypassAttempt = otpManager.sendOtp("student@learnhub.com", isResend = false)
+        assertTrue(bypassAttempt is OtpActionResult.ResendRestricted)
+        assertTrue((bypassAttempt as OtpActionResult.ResendRestricted).maxResendsReached)
+
         val invalid = otpManager.verifyOtp("student@learnhub.com", "000000")
         assertTrue(invalid is OtpActionResult.InvalidOtp)
         assertEquals(4, (invalid as OtpActionResult.InvalidOtp).remainingAttempts)
@@ -523,6 +689,70 @@ class AuthSecurityTest {
         val verified = otpManager.verifyOtp("student@learnhub.com", expectedCode)
         assertTrue(verified is OtpActionResult.Verified)
         assertEquals("otp-user-1", (verified as OtpActionResult.Verified).userId)
+    }
+
+    @Test
+    fun supabaseOtpGateway_routesThroughBackendAndFailsClosed() = runBlocking {
+        val backend = FakeBackendSecurityService()
+        val dummyProvider: () -> SupabaseClient = {
+            error("SupabaseClient should not be invoked when backend rejects or returns no session")
+        }
+        val gateway = SupabaseOtpGateway(dummyProvider, backend)
+
+        // Dispatch success
+        assertEquals(OtpGatewaySendOutcome.Dispatched, gateway.sendOtp("stu@learnhub.com", isSignUp = false))
+
+        // Locked out 429 from auth-otp-send
+        backend.otpSendResponse = BackendCallResult.Rejected(
+            httpStatus = 429,
+            code = "ACCOUNT_LOCKED",
+            message = "Locked for 15 minutes.",
+            remainingLockoutSeconds = 900L
+        )
+        val lockedSend = gateway.sendOtp("stu@learnhub.com", isSignUp = false)
+        assertTrue(lockedSend is OtpGatewaySendOutcome.RateLimited)
+        assertTrue((lockedSend as OtpGatewaySendOutcome.RateLimited).isLocked)
+        assertEquals(900L, lockedSend.retryAfterSeconds)
+
+        // Max resends 429 from auth-otp-send
+        backend.otpSendResponse = BackendCallResult.Rejected(
+            httpStatus = 429,
+            code = "OTP_MAX_RESENDS_EXCEEDED",
+            message = "Max resends reached.",
+            retryAfterSeconds = 500L
+        )
+        val maxResend = gateway.resendOtp("stu@learnhub.com", isSignUp = false)
+        assertTrue(maxResend is OtpGatewaySendOutcome.RateLimited)
+        assertTrue((maxResend as OtpGatewaySendOutcome.RateLimited).maxResendsReached)
+
+        // Unavailable fails closed (never falls back to direct GoTrue)
+        backend.otpSendResponse = BackendCallResult.Unavailable("Offline")
+        assertTrue(gateway.sendOtp("stu@learnhub.com", isSignUp = false) is OtpGatewaySendOutcome.Failure)
+
+        // Verify expired (410), locked (429), and unavailable
+        backend.otpVerifyResponse = BackendCallResult.Rejected(410, "OTP_EXPIRED", "Expired.")
+        assertTrue(gateway.verifyOtp("stu@learnhub.com", "123456", false) is OtpGatewayVerifyOutcome.Expired)
+
+        backend.otpVerifyResponse = BackendCallResult.Rejected(429, "ACCOUNT_LOCKED", "Locked.", remainingLockoutSeconds = 900L)
+        val verifyLocked = gateway.verifyOtp("stu@learnhub.com", "123456", false)
+        assertTrue(verifyLocked is OtpGatewayVerifyOutcome.LockedOut)
+        assertEquals(900L, (verifyLocked as OtpGatewayVerifyOutcome.LockedOut).remainingSeconds)
+
+        backend.otpVerifyResponse = BackendCallResult.Unavailable("Offline")
+        assertTrue(gateway.verifyOtp("stu@learnhub.com", "123456", false) is OtpGatewayVerifyOutcome.Failure)
+
+        // Verify success with null session preserves tokenRecordId & userId without touching SupabaseClient
+        backend.otpVerifyResponse = BackendCallResult.Success(
+            BackendOtpVerifyResponse(
+                verified = true,
+                userId = "otp-uid-backend",
+                tokenRecordId = "otp-tok-rec-1",
+                session = null
+            )
+        )
+        val ok = gateway.verifyOtp("stu@learnhub.com", "123456", false)
+        assertTrue(ok is OtpGatewayVerifyOutcome.Verified)
+        assertEquals("otp-tok-rec-1", (ok as OtpGatewayVerifyOutcome.Verified).backendTokenRecordId)
     }
 
     @Test
@@ -547,6 +777,22 @@ class AuthSecurityTest {
         assertEquals(1, rotatedMeta?.rotationCount)
         assertEquals("secret-refresh-token", sessionMgr.loadSession()?.refreshToken)
 
+        // Tampering with stored metadata userId must fail per-user AAD verification
+        val storedMeta = storage.getString("encrypted_user_session_meta")!!
+        val userTamperedMeta = storedMeta.replace("\"uid-1\"", "\"uid-2\"")
+        assertNotEquals(storedMeta, userTamperedMeta)
+        storage.putString("encrypted_user_session_meta", userTamperedMeta)
+        assertNull("User ID tampering must fail per-user AAD binding", sessionMgr.loadSession())
+
+        // Tampering with metadata keyVersion must also fail verification
+        sessionMgr.saveSession(session)
+        val freshMeta = storage.getString("encrypted_user_session_meta")!!
+        val kvTamperedMeta = freshMeta.replace("\"keyVersion\":\"v2\"", "\"keyVersion\":\"v9\"")
+        assertNotEquals(freshMeta, kvTamperedMeta)
+        storage.putString("encrypted_user_session_meta", kvTamperedMeta)
+        assertNull("Key version swap must be rejected", sessionMgr.loadSession())
+
+        // Raw cipher AAD & ciphertext tampering detection
         val payload = cipher.encrypt("sensitive-refresh-token", "aad:user-1")
         val cipherBytes = Base64.getDecoder().decode(payload.ciphertextBase64)
         cipherBytes[0] = (cipherBytes[0].toInt() xor 0xFF).toByte()
@@ -562,7 +808,9 @@ class AuthSecurityTest {
         }
         assertTrue("Tampered AES-256-GCM ciphertext must throw TamperedTokenException", tamperCaught)
 
-        val corruptedStored = rawStored.replace("secret", "tamper").let {
+        sessionMgr.saveSession(session)
+        val rawAgain = storage.getString("encrypted_user_session")!!
+        val corruptedStored = rawAgain.let {
             val idx = it.indexOf("ciphertextBase64")
             it.substring(0, idx + 25) + "AAAA" + it.substring(idx + 29)
         }
@@ -616,6 +864,74 @@ class AuthSecurityTest {
 
         val successGuardCall = backend.loginGuardCalls.last { it.action == "record_success" }
         assertEquals("access-1", successGuardCall.bearerToken)
+        assertFalse(
+            "Unauthenticated record_failure must never be sent by Android client",
+            backend.loginGuardCalls.any { it.action == "record_failure" }
+        )
+    }
+
+    @Test
+    fun loginWithPasswordGuard_enforcesServer429_401_andImportsVerifiedSession() = runBlocking {
+        val now = 1_700_000_000_000L
+        val storage = InMemoryKeyValueStorage()
+        val lockout = BruteForceLockoutManager(storage, clock = { now })
+        val userDao = FakeUserDao()
+        val gateway = FakeAuthBackendGateway().apply {
+            profilesById["guard-uid-1"] = SupabaseProfile("guard-uid-1", "Guarded User", role = "Student")
+        }
+        val backend = FakeBackendSecurityService().apply {
+            usePasswordGuardEndpoint = true
+        }
+        val repo = LearnHubAuthRepository(
+            userDao = userDao,
+            authGateway = gateway,
+            lockoutManager = lockout,
+            backendSecurityService = backend,
+            clock = { now }
+        )
+
+        // 401 failure returns remaining attempts
+        backend.passwordGuardResponse = BackendCallResult.Rejected(
+            httpStatus = 401,
+            code = "INVALID_CREDENTIALS",
+            message = "Invalid email or password.",
+            remainingAttempts = 3
+        )
+        val rejected = repo.loginWithEmail("guard@learnhub.com", "BadPass!")
+        assertTrue(rejected is AuthResult.Failure)
+        assertEquals(3, (rejected as AuthResult.Failure).remainingAttempts)
+
+        // 429 lockout maps to LockedOut immediately
+        backend.passwordGuardResponse = BackendCallResult.Rejected(
+            httpStatus = 429,
+            code = "ACCOUNT_LOCKED",
+            message = "Too many failed attempts. Account locked for 15 minutes.",
+            remainingLockoutSeconds = 900L
+        )
+        val locked = repo.loginWithEmail("guard@learnhub.com", "BadPass!")
+        assertTrue(locked is AuthResult.LockedOut)
+        assertEquals(900L, (locked as AuthResult.LockedOut).remainingSeconds)
+
+        // 200 success imports session, syncs Room, and tracks backend tokenRecordId
+        backend.passwordGuardResponse = BackendCallResult.Success(
+            BackendLoginGuardResponse(
+                isLocked = false,
+                authenticated = true,
+                userId = "guard-uid-1",
+                tokenRecordId = "guard-rec-1",
+                rotationCount = 0,
+                session = BackendSessionDto(
+                    accessToken = "guard-at-1",
+                    refreshToken = "guard-rt-1",
+                    expiresIn = 3600L,
+                    user = UserInfo(id = "guard-uid-1", aud = "authenticated", email = "guard@learnhub.com")
+                )
+            )
+        )
+        val ok = repo.loginWithEmail("guard@learnhub.com", "GoodPass1!")
+        assertTrue(ok is AuthResult.Authenticated)
+        assertEquals("guard-uid-1", (ok as AuthResult.Authenticated).supabaseUserId)
+        assertEquals("guard-at-1", gateway.currentSession()?.accessToken)
     }
 
     @Test
@@ -655,6 +971,19 @@ class AuthSecurityTest {
         assertEquals("refresh-1", backend.rotatedRecords[0].previousRefreshToken)
         assertEquals("refresh-2", backend.rotatedRecords[0].newRefreshToken)
         assertEquals(0, backend.rotatedRecords[0].expectedRotationCount)
+
+        // Concurrent refreshSession calls are serialized by Mutex (no overlapping rotationCount=1)
+        gateway.refreshDelayMs = 40L
+        gateway.refreshedSessionsQueue.addLast(buildSession("fac-1", "faculty@learnhub.com", "access-2b", "refresh-2b"))
+        gateway.refreshedSessionsQueue.addLast(buildSession("fac-1", "faculty@learnhub.com", "access-2c", "refresh-2c"))
+        val concurrent = listOf(
+            async { repo.refreshSession() },
+            async { repo.refreshSession() }
+        ).awaitAll()
+        assertTrue(concurrent.all { it is SessionRefreshResult.Refreshed })
+        assertEquals(3, backend.rotatedRecords.size)
+        assertEquals(listOf(0, 1, 2), backend.rotatedRecords.map { it.expectedRotationCount })
+        gateway.refreshDelayMs = 0L
 
         // Token reuse detection (401 from backend) triggers global signout + wipes local session
         backend.rejectRotateWithReuse = true
@@ -767,6 +1096,11 @@ class AuthSecurityTest {
         assertTrue(facAttempt.isFailure)
         assertTrue(facAttempt.exceptionOrNull() is UnauthorizedRoleChangeException)
 
+        // Unknown/invalid role string rejected
+        val invalidRoleAttempt = repo.updateUserRole("Admin", stuAuth.userEntity, "SuperAdmin")
+        assertTrue(invalidRoleAttempt.isFailure)
+        assertEquals("Student", userDao.getUserBySupabaseIdOnce("stu-1")?.role)
+
         // Admin without active session fails closed
         val savedAdminSession = gateway.activeSession
         gateway.activeSession = null
@@ -840,13 +1174,63 @@ class AuthSecurityTest {
         }
         assertTrue("registerWithEmail must rethrow CancellationException", registerCancelled)
 
+        // restoreSession CancellationException
+        gateway.nextLoadStorageError = CancellationException("restore cancelled")
+        var restoreCancelled = false
+        try {
+            repo.restoreSession()
+        } catch (_: CancellationException) {
+            restoreCancelled = true
+        }
+        assertTrue("restoreSession must rethrow CancellationException", restoreCancelled)
+        gateway.nextLoadStorageError = null
+
+        // refreshSession CancellationException
+        gateway.activeSession = buildSession("u-ce", "ce@learnhub.com", "at-ce", "rt-ce")
+        gateway.nextRefreshError = CancellationException("refresh cancelled")
+        var refreshCancelled = false
+        try {
+            repo.refreshSession()
+        } catch (_: CancellationException) {
+            refreshCancelled = true
+        }
+        assertTrue("refreshSession must rethrow CancellationException", refreshCancelled)
+        gateway.nextRefreshError = null
+
+        // updateUserRole CancellationException
+        backend.throwCancellationOnRoleUpdate = true
+        var roleCancelled = false
+        try {
+            repo.updateUserRole(
+                actorRole = "Admin",
+                targetUser = UserEntity(id = 1, name = "U", email = "u@learnhub.com", role = "Student", supabaseUserId = "u-1"),
+                newRole = "Faculty"
+            )
+        } catch (_: CancellationException) {
+            roleCancelled = true
+        }
+        assertTrue("updateUserRole must rethrow CancellationException", roleCancelled)
+        backend.throwCancellationOnRoleUpdate = false
+
+        // logout CancellationException
+        gateway.signOutError = CancellationException("logout cancelled")
+        var logoutCancelled = false
+        try {
+            repo.logout()
+        } catch (_: CancellationException) {
+            logoutCancelled = true
+        }
+        assertTrue("logout must rethrow CancellationException", logoutCancelled)
+        gateway.signOutError = null
+
         val now = 1_700_000_000_000L
         val csrfMgr = OAuthCsrfStateManager(storage, clock = { now })
         val oAuthMgr = GoogleOAuthManager(
             csrfStateManager = csrfMgr,
             backendSecurityService = backend.apply { expiresAtMs = now + 60_000L },
             oAuthGateway = object : GoogleOAuthGateway {
-                override fun buildSupabaseGoogleAuthorizeUrl(redirectToWithState: String) = ""
+                override fun buildSupabaseGoogleAuthorizeUrl(redirectToWithState: String) =
+                    "https://auth.example.com?redirect_to=$redirectToWithState&code_challenge=$testPkceChallenge"
                 override suspend fun exchangePkceCodeForSession(code: String): UserSession {
                     throw CancellationException("oauth cancelled")
                 }
@@ -865,6 +1249,14 @@ class AuthSecurityTest {
             oauthCancelled = true
         }
         assertTrue("GoogleOAuthManager.handleOAuthCallback must rethrow CancellationException", oauthCancelled)
+
+        var idTokenCancelled = false
+        try {
+            oAuthMgr.signInWithIdToken("valid-id-token")
+        } catch (_: CancellationException) {
+            idTokenCancelled = true
+        }
+        assertTrue("GoogleOAuthManager.signInWithIdToken must rethrow CancellationException", idTokenCancelled)
 
         val otpMgr = EmailOtpManager(
             gateway = object : OtpGateway {

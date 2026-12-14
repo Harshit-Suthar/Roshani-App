@@ -8,10 +8,15 @@ import android.util.Base64
 import io.github.jan.supabase.auth.SessionManager
 import io.github.jan.supabase.auth.user.UserSession
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
@@ -34,6 +39,7 @@ data class EncryptedPayload(
 
 @Serializable
 data class StoredSessionMetadata(
+    val userId: String = "",
     val keyVersion: String,
     val rotationCount: Int = 0,
     val savedAtEpochMs: Long = 0L,
@@ -44,6 +50,15 @@ interface KeyValueStorage {
     fun getString(key: String): String?
     fun putString(key: String, value: String)
     fun remove(key: String)
+    fun putStringSync(key: String, value: String): Boolean {
+        putString(key, value)
+        return true
+    }
+
+    fun removeSync(key: String): Boolean {
+        remove(key)
+        return true
+    }
 }
 
 class SharedPreferencesKeyValueStorage(
@@ -57,6 +72,14 @@ class SharedPreferencesKeyValueStorage(
 
     override fun remove(key: String) {
         preferences.edit().remove(key).apply()
+    }
+
+    override fun putStringSync(key: String, value: String): Boolean {
+        return preferences.edit().putString(key, value).commit()
+    }
+
+    override fun removeSync(key: String): Boolean {
+        return preferences.edit().remove(key).commit()
     }
 }
 
@@ -116,7 +139,14 @@ class AndroidKeyStoreTokenCipher(
     }
 
     override fun decrypt(payload: EncryptedPayload, expectedAssociatedData: String): String {
-        if (payload.aad != expectedAssociatedData) {
+        if (payload.keyVersion.isBlank()) {
+            throw TamperedTokenException("Missing key version.")
+        }
+        val aadMatches = MessageDigest.isEqual(
+            payload.aad.toByteArray(StandardCharsets.UTF_8),
+            expectedAssociatedData.toByteArray(StandardCharsets.UTF_8)
+        )
+        if (!aadMatches) {
             throw TamperedTokenException("Associated authenticated data mismatch.")
         }
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -138,6 +168,9 @@ class AndroidKeyStoreTokenCipher(
         if (iv.size != GCM_IV_LENGTH_BYTES) {
             throw TamperedTokenException("Invalid AES-GCM IV length: ${iv.size}")
         }
+        if (ciphertext.size <= GCM_TAG_LENGTH_BYTES) {
+            throw TamperedTokenException("Ciphertext too short to hold GCM authentication tag.")
+        }
 
         return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -156,7 +189,9 @@ class AndroidKeyStoreTokenCipher(
         val nextNum = (current.removePrefix("v").toIntOrNull() ?: 1) + 1
         val nextVersion = "v$nextNum"
         getOrCreateSecretKey(nextVersion)
-        metadataStorage.putString(KEY_VERSION_PREF, nextVersion)
+        check(metadataStorage.putStringSync(KEY_VERSION_PREF, nextVersion)) {
+            "Failed to persist rotated AndroidKeyStore key version '$nextVersion'."
+        }
         return nextVersion
     }
 
@@ -189,6 +224,7 @@ class AndroidKeyStoreTokenCipher(
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_IV_LENGTH_BYTES = 12
+        private const val GCM_TAG_LENGTH_BYTES = 16
         private const val GCM_TAG_LENGTH_BITS = 128
         private const val KEY_VERSION_PREF = "active_keystore_key_version"
     }
@@ -213,8 +249,9 @@ class JvmAesGcmTokenCipher(
     }
 
     override val currentKeyVersion: String
-        get() = activeVersion
+        @Synchronized get() = activeVersion
 
+    @Synchronized
     override fun encrypt(plaintext: String, associatedData: String): EncryptedPayload {
         val rawKey = keys[activeVersion] ?: error("Missing key for $activeVersion")
         val iv = ByteArray(12).also { random.nextBytes(it) }
@@ -231,8 +268,16 @@ class JvmAesGcmTokenCipher(
         )
     }
 
+    @Synchronized
     override fun decrypt(payload: EncryptedPayload, expectedAssociatedData: String): String {
-        if (payload.aad != expectedAssociatedData) {
+        if (payload.keyVersion.isBlank()) {
+            throw TamperedTokenException("Missing key version.")
+        }
+        val aadMatches = MessageDigest.isEqual(
+            payload.aad.toByteArray(StandardCharsets.UTF_8),
+            expectedAssociatedData.toByteArray(StandardCharsets.UTF_8)
+        )
+        if (!aadMatches) {
             throw TamperedTokenException("Associated authenticated data mismatch.")
         }
         val rawKey = keys[payload.keyVersion]
@@ -250,6 +295,9 @@ class JvmAesGcmTokenCipher(
         if (iv.size != 12) {
             throw TamperedTokenException("Invalid GCM IV length.")
         }
+        if (ciphertext.size <= 16) {
+            throw TamperedTokenException("Ciphertext too short to hold GCM authentication tag.")
+        }
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             val keySpec = javax.crypto.spec.SecretKeySpec(rawKey, "AES")
@@ -263,6 +311,7 @@ class JvmAesGcmTokenCipher(
         }
     }
 
+    @Synchronized
     override fun rotateKey(): String {
         val nextNum = (activeVersion.removePrefix("v").toIntOrNull() ?: 1) + 1
         val nextVersion = "v$nextNum"
@@ -283,74 +332,163 @@ class EncryptedSessionManager(
     }
 ) : SessionManager {
 
-    override suspend fun saveSession(session: UserSession) {
-        val serializedSession = json.encodeToString(UserSession.serializer(), session)
-        val encrypted = cipher.encrypt(serializedSession, SESSION_AAD)
-        storage.putString(ENCRYPTED_SESSION_KEY, json.encodeToString(EncryptedPayload.serializer(), encrypted))
+    private val mutex = Mutex()
 
-        val prevMeta = getMetadata()
-        val now = clock()
-        val nextMeta = StoredSessionMetadata(
-            keyVersion = encrypted.keyVersion,
-            rotationCount = prevMeta?.rotationCount ?: 0,
-            savedAtEpochMs = now,
-            lastRotatedAtEpochMs = prevMeta?.lastRotatedAtEpochMs ?: now
-        )
-        storage.putString(SESSION_META_KEY, json.encodeToString(StoredSessionMetadata.serializer(), nextMeta))
+    override suspend fun saveSession(session: UserSession) {
+        mutex.withLock {
+            withContext(Dispatchers.IO) {
+                val userId = session.user?.id?.trim().orEmpty()
+                require(userId.isNotEmpty()) {
+                    "Cannot persist encrypted session without an authenticated Supabase user ID."
+                }
+                val serializedSession = json.encodeToString(UserSession.serializer(), session)
+                val keyVersion = cipher.currentKeyVersion
+                val aad = buildSessionAad(userId, keyVersion)
+                val encrypted = cipher.encrypt(serializedSession, aad)
+                check(encrypted.keyVersion == keyVersion) {
+                    "Encrypted payload keyVersion '${encrypted.keyVersion}' did not match '$keyVersion'."
+                }
+                check(
+                    storage.putStringSync(
+                        ENCRYPTED_SESSION_KEY,
+                        json.encodeToString(EncryptedPayload.serializer(), encrypted)
+                    )
+                ) { "Failed to persist encrypted session payload." }
+
+                val prevMeta = readMetadataUnsafe()
+                val now = clock()
+                val nextMeta = StoredSessionMetadata(
+                    userId = userId,
+                    keyVersion = encrypted.keyVersion,
+                    rotationCount = prevMeta?.rotationCount ?: 0,
+                    savedAtEpochMs = now,
+                    lastRotatedAtEpochMs = prevMeta?.lastRotatedAtEpochMs ?: now
+                )
+                check(
+                    storage.putStringSync(
+                        SESSION_META_KEY,
+                        json.encodeToString(StoredSessionMetadata.serializer(), nextMeta)
+                    )
+                ) { "Failed to persist encrypted session metadata." }
+            }
+        }
     }
 
     override suspend fun loadSession(): UserSession? {
-        val rawEnvelope = storage.getString(ENCRYPTED_SESSION_KEY) ?: return null
-        return try {
-            val envelope = json.decodeFromString(EncryptedPayload.serializer(), rawEnvelope)
-            val decrypted = cipher.decrypt(envelope, SESSION_AAD)
-            json.decodeFromString(UserSession.serializer(), decrypted)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: TamperedTokenException) {
-            deleteSession()
-            null
-        } catch (_: Exception) {
-            deleteSession()
-            null
+        return mutex.withLock {
+            withContext(Dispatchers.IO) {
+                loadSessionUnsafe()
+            }
         }
     }
 
     suspend fun rotateStorageKeyAndReencrypt(sessionOverride: UserSession? = null): StoredSessionMetadata? {
-        val activeSession = sessionOverride ?: loadSession() ?: return null
-        val newVersion = cipher.rotateKey()
-        val serializedSession = json.encodeToString(UserSession.serializer(), activeSession)
-        val encrypted = cipher.encrypt(serializedSession, SESSION_AAD)
-        storage.putString(ENCRYPTED_SESSION_KEY, json.encodeToString(EncryptedPayload.serializer(), encrypted))
+        return mutex.withLock {
+            withContext(Dispatchers.IO) {
+                val activeSession = sessionOverride ?: loadSessionUnsafe() ?: return@withContext null
+                val userId = activeSession.user?.id?.trim().orEmpty()
+                require(userId.isNotEmpty()) {
+                    "Cannot rotate encrypted session without an authenticated Supabase user ID."
+                }
+                val prevMeta = readMetadataUnsafe()
+                val newVersion = cipher.rotateKey()
+                val serializedSession = json.encodeToString(UserSession.serializer(), activeSession)
+                val aad = buildSessionAad(userId, newVersion)
+                val encrypted = cipher.encrypt(serializedSession, aad)
+                check(encrypted.keyVersion == newVersion) {
+                    "Rotated payload keyVersion '${encrypted.keyVersion}' did not match '$newVersion'."
+                }
+                check(
+                    storage.putStringSync(
+                        ENCRYPTED_SESSION_KEY,
+                        json.encodeToString(EncryptedPayload.serializer(), encrypted)
+                    )
+                ) { "Failed to persist rotated encrypted session payload." }
 
-        val prevMeta = getMetadata()
-        val now = clock()
-        val updatedMeta = StoredSessionMetadata(
-            keyVersion = newVersion,
-            rotationCount = (prevMeta?.rotationCount ?: 0) + 1,
-            savedAtEpochMs = prevMeta?.savedAtEpochMs ?: now,
-            lastRotatedAtEpochMs = now
-        )
-        storage.putString(SESSION_META_KEY, json.encodeToString(StoredSessionMetadata.serializer(), updatedMeta))
-        return updatedMeta
+                val now = clock()
+                val updatedMeta = StoredSessionMetadata(
+                    userId = userId,
+                    keyVersion = newVersion,
+                    rotationCount = (prevMeta?.rotationCount ?: 0) + 1,
+                    savedAtEpochMs = prevMeta?.savedAtEpochMs ?: now,
+                    lastRotatedAtEpochMs = now
+                )
+                check(
+                    storage.putStringSync(
+                        SESSION_META_KEY,
+                        json.encodeToString(StoredSessionMetadata.serializer(), updatedMeta)
+                    )
+                ) { "Failed to persist rotated session metadata." }
+                updatedMeta
+            }
+        }
     }
 
-    fun getMetadata(): StoredSessionMetadata? {
+    fun getMetadata(): StoredSessionMetadata? = readMetadataUnsafe()
+
+    override suspend fun deleteSession() {
+        mutex.withLock {
+            withContext(Dispatchers.IO) {
+                deleteSessionUnsafe()
+            }
+        }
+    }
+
+    private fun loadSessionUnsafe(): UserSession? {
+        val rawEnvelope = storage.getString(ENCRYPTED_SESSION_KEY) ?: return null
+        val meta = readMetadataUnsafe() ?: run {
+            deleteSessionUnsafe()
+            return null
+        }
+        val expectedUserId = meta.userId.trim()
+        if (expectedUserId.isEmpty() || meta.keyVersion.isBlank()) {
+            deleteSessionUnsafe()
+            return null
+        }
+        return try {
+            val envelope = json.decodeFromString(EncryptedPayload.serializer(), rawEnvelope)
+            if (envelope.keyVersion != meta.keyVersion) {
+                deleteSessionUnsafe()
+                return null
+            }
+            val expectedAad = buildSessionAad(expectedUserId, envelope.keyVersion)
+            val decrypted = cipher.decrypt(envelope, expectedAad)
+            val session = json.decodeFromString(UserSession.serializer(), decrypted)
+            if (session.user?.id?.trim() != expectedUserId) {
+                deleteSessionUnsafe()
+                return null
+            }
+            session
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: TamperedTokenException) {
+            deleteSessionUnsafe()
+            null
+        } catch (_: Exception) {
+            deleteSessionUnsafe()
+            null
+        }
+    }
+
+    private fun readMetadataUnsafe(): StoredSessionMetadata? {
         val raw = storage.getString(SESSION_META_KEY) ?: return null
         return runCatching {
             json.decodeFromString(StoredSessionMetadata.serializer(), raw)
         }.getOrNull()
     }
 
-    override suspend fun deleteSession() {
-        storage.remove(ENCRYPTED_SESSION_KEY)
-        storage.remove(SESSION_META_KEY)
+    private fun deleteSessionUnsafe() {
+        storage.removeSync(ENCRYPTED_SESSION_KEY)
+        storage.removeSync(SESSION_META_KEY)
     }
 
     companion object {
-        private const val SESSION_AAD = "learnhub:supabase:user_session"
         private const val ENCRYPTED_SESSION_KEY = "encrypted_user_session"
         private const val SESSION_META_KEY = "encrypted_user_session_meta"
+
+        fun buildSessionAad(userId: String, keyVersion: String): String {
+            return "learnhub:supabase:user_session:user=${userId.trim()}:kv=${keyVersion.trim()}"
+        }
 
         fun createAndroidDefault(context: Context): EncryptedSessionManager {
             val prefs = context.applicationContext.getSharedPreferences(

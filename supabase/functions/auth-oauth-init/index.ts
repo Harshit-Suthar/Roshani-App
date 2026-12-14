@@ -61,8 +61,18 @@ export async function handleOAuthInit(
       );
     }
 
-    const codeChallenge = body.codeChallenge?.trim();
-    if (codeChallenge && !PKCE_CHALLENGE_REGEX.test(codeChallenge)) {
+    const codeChallenge = body.codeChallenge?.trim() ?? "";
+    if (!codeChallenge) {
+      return errorResponse(
+        "PKCE_CHALLENGE_REQUIRED",
+        "A valid PKCE S256 codeChallenge is required.",
+        400,
+        undefined,
+        req,
+        env,
+      );
+    }
+    if (!PKCE_CHALLENGE_REGEX.test(codeChallenge)) {
       return errorResponse("INVALID_CODE_CHALLENGE", "Malformed PKCE code challenge.", 400, undefined, req, env);
     }
 
@@ -110,7 +120,7 @@ export async function handleOAuthInit(
       state_hmac: signatureB64Url,
       provider,
       redirect_uri: redirectUri,
-      pkce_code_challenge: codeChallenge ?? null,
+      pkce_code_challenge: codeChallenge,
       client_nonce: clientNonce,
       expires_at: new Date(payload.expiresAtMs).toISOString(),
     });
@@ -122,10 +132,8 @@ export async function handleOAuthInit(
     const authUrl = new URL(`${supabaseUrl.replace(/\/+$/, "")}/auth/v1/authorize`);
     authUrl.searchParams.set("provider", "google");
     authUrl.searchParams.set("redirect_to", `${redirectUri}?csrf_state=${encodeURIComponent(stateToken)}`);
-    if (codeChallenge) {
-      authUrl.searchParams.set("code_challenge", codeChallenge);
-      authUrl.searchParams.set("code_challenge_method", "s256");
-    }
+    authUrl.searchParams.set("code_challenge", codeChallenge);
+    authUrl.searchParams.set("code_challenge_method", "s256");
 
     await writeSecurityAuditLog(adminClient, {
       eventType: "OAUTH_CSRF_ISSUED",
