@@ -39,6 +39,24 @@ import com.example.learnhub.data.SupabaseProfile
 import com.example.learnhub.data.SupabaseProfileRepository
 import com.example.learnhub.data.UserDao
 import com.example.learnhub.data.UserEntity
+import com.example.learnhub.data.phase3.LessonEntity
+import com.example.learnhub.lms.AnnouncementRepository
+import com.example.learnhub.lms.AssignmentRepository
+import com.example.learnhub.lms.CourseCatalogRepository
+import com.example.learnhub.lms.CurriculumRepository
+import com.example.learnhub.lms.CurriculumSeeder
+import com.example.learnhub.lms.EnrollmentRepository
+import com.example.learnhub.lms.LearningDashboardRepository
+import com.example.learnhub.lms.LmsAuthorization
+import com.example.learnhub.lms.LmsResult
+import com.example.learnhub.lms.QuizRepository
+import com.example.learnhub.ui.lms.AssignmentsScreen
+import com.example.learnhub.ui.lms.CurriculumManagementScreen
+import com.example.learnhub.ui.lms.DynamicQuizScreen
+import com.example.learnhub.ui.lms.EnhancedLessonViewerScreen
+import com.example.learnhub.ui.lms.EnrollmentManagementScreen
+import com.example.learnhub.ui.lms.LmsAnnouncementsScreen
+import com.example.learnhub.ui.lms.QuizManagementScreen
 import com.example.learnhub.ui.theme.*
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -830,9 +848,40 @@ fun LearnHubApp(
     val userDao = database.userDao()
     val announcementDao = database.announcementDao()
     val legacyUnresolvedDao = database.legacyUnresolvedDao()
+    val courseSectionDao = database.courseSectionDao()
+    val lessonDao = database.lessonDao()
+    val lessonResourceDao = database.lessonResourceDao()
+    val quizDao = database.quizDao()
+    val assignmentDao = database.assignmentDao()
     val reconciliationRepository = remember(database) {
         LegacyReconciliationRepository(database)
     }
+    val courseCatalogRepository = remember(courseDao) {
+        CourseCatalogRepository(courseDao)
+    }
+    val curriculumRepository = remember(courseDao, courseSectionDao, lessonDao, lessonResourceDao, lessonProgressDao, enrollmentDao) {
+        CurriculumRepository(courseDao, courseSectionDao, lessonDao, lessonResourceDao, lessonProgressDao, enrollmentDao)
+    }
+    val lmsEnrollmentRepository = remember(courseDao, enrollmentDao) {
+        EnrollmentRepository(courseDao, enrollmentDao)
+    }
+    val quizRepository = remember(courseDao, quizDao, enrollmentDao) {
+        QuizRepository(courseDao, quizDao, enrollmentDao)
+    }
+    val assignmentRepository = remember(courseDao, assignmentDao, enrollmentDao) {
+        AssignmentRepository(courseDao, assignmentDao, enrollmentDao)
+    }
+    val lmsAnnouncementRepository = remember(courseDao, announcementDao) {
+        AnnouncementRepository(courseDao, announcementDao)
+    }
+    val dashboardRepository = remember(courseDao, enrollmentDao, lessonDao, lessonProgressDao, assignmentDao, announcementDao, quizDao) {
+        LearningDashboardRepository(courseDao, enrollmentDao, lessonDao, lessonProgressDao, assignmentDao, announcementDao, quizDao)
+    }
+
+    var selectedManagedCourse by remember { mutableStateOf<CourseEntity?>(null) }
+    var selectedPhase3Lesson by remember { mutableStateOf<LessonEntity?>(null) }
+    var phase3OrderedLessons by remember { mutableStateOf<List<LessonEntity>>(emptyList()) }
+    var phase3ReturnScreen by remember { mutableStateOf("courseManagement") }
 
     val authSecurityStorage = remember(context) {
         SharedPreferencesKeyValueStorage(
@@ -1060,6 +1109,23 @@ fun LearnHubApp(
 
     val activeCourseEntities by activeCoursesFlow
         .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main)
+
+    // Ensure sample DB-backed sections/lessons/quizzes/assignments exist for seeded demo courses
+    LaunchedEffect(activeCourseEntities, seedSampleDataOnLaunch) {
+        if (seedSampleDataOnLaunch) {
+            activeCourseEntities.firstOrNull()?.let { firstCourse ->
+                CurriculumSeeder.ensureSampleContentForCourse(
+                    courseDao = courseDao,
+                    sectionDao = courseSectionDao,
+                    lessonDao = lessonDao,
+                    resourceDao = lessonResourceDao,
+                    quizDao = quizDao,
+                    assignmentDao = assignmentDao,
+                    courseId = firstCourse.id
+                )
+            }
+        }
+    }
 
     val activeCourses = remember(activeCourseEntities) {
         activeCourseEntities.map { entity ->
@@ -1549,16 +1615,24 @@ fun LearnHubApp(
                             val targetCourseId = resolveOrInsertCourseId(courseDao, effectiveCourse)
                             selectedCourse = effectiveCourse.copy(id = targetCourseId)
 
-                            if (!enrollmentDao.isEnrolledOnce(normalizedUserEmail, targetCourseId)) {
-                                enrollmentDao.insertEnrollment(
-                                    EnrollmentEntity(
-                                        userEmail = normalizedUserEmail,
-                                        courseId = targetCourseId
-                                    )
+                            when (
+                                val res = lmsEnrollmentRepository.enrollUser(
+                                    userEmail = normalizedUserEmail,
+                                    userId = currentSupabaseUserId.ifBlank { null },
+                                    courseId = targetCourseId
                                 )
+                            ) {
+                                is LmsResult.Success -> {
+                                    if (res.data.status == com.example.learnhub.lms.EnrollmentStatus.PENDING) {
+                                        Toast.makeText(context, "Enrollment request submitted for approval.", Toast.LENGTH_LONG).show()
+                                    } else {
+                                        currentScreen = "learning"
+                                    }
+                                }
+                                is LmsResult.Failure -> {
+                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                }
                             }
-
-                            currentScreen = "learning"
                         }
                     },
 
@@ -1593,28 +1667,90 @@ fun LearnHubApp(
         }
 
         "lessons" -> {
-            LessonCatalogueScreen(
-                chapters = androidChapters,
+            val activeCourseEntity = allCoursesForManagement.firstOrNull { it.id == selectedCourseId }
+            val dbSections by remember(curriculumRepository, selectedCourseId) {
+                if (selectedCourseId.isBlank()) flowOf(emptyList())
+                else curriculumRepository.observeSections(selectedCourseId, includeUnpublished = false)
+            }.collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main)
+            val dbLessons by remember(curriculumRepository, selectedCourseId) {
+                if (selectedCourseId.isBlank()) flowOf(emptyList())
+                else curriculumRepository.observeLessons(selectedCourseId, includeUnpublished = false)
+            }.collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main)
 
-                completedLessons = completedLessons,
-
-                onLessonSelected = { lesson ->
-                    selectedLesson = lesson
-                    currentScreen = "video"
-                },
-
-                onOpenQuiz = {
-                    currentScreen = "quiz"
-                },
-
-                onOpenQuizHistory = {
-                    currentScreen = "quizHistory"
-                },
-
-                onBack = {
-                    currentScreen = "details"
+            if (activeCourseEntity != null && dbSections.isNotEmpty() && dbLessons.isNotEmpty()) {
+                val dbChapters = remember(dbSections, dbLessons) {
+                    dbSections.map { sec ->
+                        Chapter(
+                            title = sec.title,
+                            lessons = dbLessons.filter { it.sectionId == sec.id }
+                                .sortedBy { it.sortOrder }
+                                .mapIndexed { idx, l ->
+                                    Lesson(
+                                        id = l.legacyLessonNumber ?: (idx + 1),
+                                        title = l.title,
+                                        videoUrl = l.mediaUrl.orEmpty(),
+                                        duration = l.duration
+                                    )
+                                }
+                        )
+                    }
                 }
-            )
+                val orderedAll = remember(dbSections, dbLessons) {
+                    dbSections.flatMap { sec ->
+                        dbLessons.filter { it.sectionId == sec.id }.sortedBy { it.sortOrder }
+                    }
+                }
+                LessonCatalogueScreen(
+                    chapters = dbChapters,
+                    completedLessons = completedLessons,
+                    onLessonSelected = { chosen ->
+                        val matched = orderedAll.firstOrNull {
+                            (it.legacyLessonNumber ?: -1) == chosen.id && it.title == chosen.title
+                        } ?: orderedAll.firstOrNull { it.title == chosen.title }
+                        if (matched != null) {
+                            selectedManagedCourse = activeCourseEntity
+                            phase3OrderedLessons = orderedAll
+                            selectedPhase3Lesson = matched
+                            phase3ReturnScreen = "lessons"
+                            currentScreen = "enhancedLessonViewer"
+                        } else {
+                            selectedLesson = chosen
+                            currentScreen = "video"
+                        }
+                    },
+                    onOpenQuiz = {
+                        selectedManagedCourse = activeCourseEntity
+                        phase3ReturnScreen = "lessons"
+                        currentScreen = "dynamicQuiz"
+                    },
+                    onOpenQuizHistory = {
+                        selectedManagedCourse = activeCourseEntity
+                        phase3ReturnScreen = "lessons"
+                        currentScreen = "assignments"
+                    },
+                    onBack = {
+                        currentScreen = "details"
+                    }
+                )
+            } else {
+                LessonCatalogueScreen(
+                    chapters = androidChapters,
+                    completedLessons = completedLessons,
+                    onLessonSelected = { lesson ->
+                        selectedLesson = lesson
+                        currentScreen = "video"
+                    },
+                    onOpenQuiz = {
+                        currentScreen = "quiz"
+                    },
+                    onOpenQuizHistory = {
+                        currentScreen = "quizHistory"
+                    },
+                    onBack = {
+                        currentScreen = "details"
+                    }
+                )
+            }
         }
 
         "video" -> {
@@ -1990,6 +2126,54 @@ fun LearnHubApp(
                         }
                     },
 
+                    onUpdateCourseMetadata = { courseId, title, instructor, description, duration, category, status, thumbnailUrl, enrollmentType ->
+                        scope.launch {
+                            when (
+                                val res = courseCatalogRepository.updateCourseMetadata(
+                                    actorRole = userProfile?.role,
+                                    actorUserId = currentSupabaseUserId.ifBlank { null },
+                                    actorEmail = normalizedUserEmail.ifBlank { null },
+                                    courseId = courseId,
+                                    title = title,
+                                    instructor = instructor,
+                                    description = description,
+                                    duration = duration,
+                                    category = category,
+                                    status = status,
+                                    thumbnailUrl = thumbnailUrl,
+                                    enrollmentType = enrollmentType
+                                )
+                            ) {
+                                is LmsResult.Success -> Toast.makeText(context, "Course updated.", Toast.LENGTH_SHORT).show()
+                                is LmsResult.Failure -> Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
+
+                    onOpenCurriculum = { course ->
+                        selectedManagedCourse = course
+                        phase3ReturnScreen = "courseManagement"
+                        currentScreen = "curriculumManagement"
+                    },
+
+                    onOpenQuizzes = { course ->
+                        selectedManagedCourse = course
+                        phase3ReturnScreen = "courseManagement"
+                        currentScreen = "quizManagement"
+                    },
+
+                    onOpenAssignments = { course ->
+                        selectedManagedCourse = course
+                        phase3ReturnScreen = "courseManagement"
+                        currentScreen = "assignments"
+                    },
+
+                    onOpenEnrollments = { course ->
+                        selectedManagedCourse = course
+                        phase3ReturnScreen = "courseManagement"
+                        currentScreen = "enrollmentManagement"
+                    },
+
                     onBack = {
                         currentScreen = "dashboard"
                     }
@@ -1999,6 +2183,120 @@ fun LearnHubApp(
                     currentScreen = "dashboard"
                 }
             }
+        }
+
+        "curriculumManagement" -> {
+            selectedManagedCourse?.let { course ->
+                CurriculumManagementScreen(
+                    course = course,
+                    curriculumRepository = curriculumRepository,
+                    actorRole = userProfile?.role,
+                    actorUserId = currentSupabaseUserId.ifBlank { null },
+                    actorEmail = normalizedUserEmail.ifBlank { null },
+                    onPreviewLesson = { lesson ->
+                        scope.launch {
+                            val ordered = curriculumRepository.getOrderedLessons(course.id, includeUnpublished = true)
+                            phase3OrderedLessons = ordered
+                            selectedPhase3Lesson = lesson
+                            phase3ReturnScreen = "curriculumManagement"
+                            currentScreen = "enhancedLessonViewer"
+                        }
+                    },
+                    onBack = { currentScreen = "courseManagement" }
+                )
+            } ?: LaunchedEffect(Unit) { currentScreen = "courseManagement" }
+        }
+
+        "enhancedLessonViewer" -> {
+            val course = selectedManagedCourse
+            val lesson = selectedPhase3Lesson
+            if (course != null && lesson != null) {
+                val activeEnr = userEnrollments.firstOrNull { it.courseId == course.id }
+                val canComplete = activeEnr != null && activeEnr.status in com.example.learnhub.lms.EnrollmentStatus.ACTIVE_LIKE
+                EnhancedLessonViewerScreen(
+                    course = course,
+                    orderedLessons = phase3OrderedLessons.ifEmpty { listOf(lesson) },
+                    initialLesson = lesson,
+                    curriculumRepository = curriculumRepository,
+                    userEmail = normalizedUserEmail,
+                    userId = currentSupabaseUserId.ifBlank { null },
+                    canMarkComplete = canComplete,
+                    onBack = { currentScreen = phase3ReturnScreen }
+                )
+            } else {
+                LaunchedEffect(Unit) { currentScreen = "dashboard" }
+            }
+        }
+
+        "quizManagement" -> {
+            selectedManagedCourse?.let { course ->
+                QuizManagementScreen(
+                    course = course,
+                    quizRepository = quizRepository,
+                    actorRole = userProfile?.role,
+                    actorUserId = currentSupabaseUserId.ifBlank { null },
+                    actorEmail = normalizedUserEmail.ifBlank { null },
+                    onBack = { currentScreen = phase3ReturnScreen }
+                )
+            } ?: LaunchedEffect(Unit) { currentScreen = "courseManagement" }
+        }
+
+        "dynamicQuiz" -> {
+            selectedManagedCourse?.let { course ->
+                DynamicQuizScreen(
+                    course = course,
+                    quizRepository = quizRepository,
+                    userEmail = normalizedUserEmail,
+                    userId = currentSupabaseUserId.ifBlank { null },
+                    userRole = userProfile?.role,
+                    onBack = { currentScreen = phase3ReturnScreen }
+                )
+            } ?: LaunchedEffect(Unit) { currentScreen = "dashboard" }
+        }
+
+        "assignments" -> {
+            selectedManagedCourse?.let { course ->
+                val canManage = LmsAuthorization.canManageCourse(
+                    actorRole = userProfile?.role,
+                    actorUserId = currentSupabaseUserId.ifBlank { null },
+                    actorEmail = normalizedUserEmail.ifBlank { null },
+                    course = course
+                )
+                AssignmentsScreen(
+                    course = course,
+                    assignmentRepository = assignmentRepository,
+                    userEmail = normalizedUserEmail,
+                    userId = currentSupabaseUserId.ifBlank { null },
+                    userRole = userProfile?.role,
+                    canManage = canManage,
+                    onBack = { currentScreen = phase3ReturnScreen }
+                )
+            } ?: LaunchedEffect(Unit) { currentScreen = "dashboard" }
+        }
+
+        "enrollmentManagement" -> {
+            selectedManagedCourse?.let { course ->
+                EnrollmentManagementScreen(
+                    course = course,
+                    enrollmentRepository = lmsEnrollmentRepository,
+                    actorRole = userProfile?.role,
+                    actorUserId = currentSupabaseUserId.ifBlank { null },
+                    actorEmail = normalizedUserEmail.ifBlank { null },
+                    onBack = { currentScreen = phase3ReturnScreen }
+                )
+            } ?: LaunchedEffect(Unit) { currentScreen = "courseManagement" }
+        }
+
+        "lmsAnnouncements" -> {
+            LmsAnnouncementsScreen(
+                courses = allCoursesForManagement,
+                enrolledCourseIds = enrolledCourseIds,
+                announcementRepository = lmsAnnouncementRepository,
+                actorRole = userProfile?.role,
+                actorUserId = currentSupabaseUserId.ifBlank { null },
+                actorEmail = normalizedUserEmail.ifBlank { null },
+                onBack = { currentScreen = "dashboard" }
+            )
         }
 
         "legacyReconciliation" -> {
