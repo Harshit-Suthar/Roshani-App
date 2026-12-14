@@ -1,65 +1,46 @@
-# Roshani LMS — Phase 3 → Phase 4 Integration Contract
+# Roshani LMS — Phase 3 → Phase 4 Integration Contract (Integrated State)
 
-This document defines the stable contracts exposed by Phase 3 (`feat/phase3-core-learning-harshit`) for Phase 4 (`feat/phase4-admin-faculty-harshil` — Admin Analytics, Governance, Reporting, Notifications, and Production Hardening).
+This document defines the contracts between Phase 3 (`feat/phase3-core-learning-harshit`, merged into `integration/phase1-phase2-consolidation` at `429a393`) and Phase 4 (`feat/phase4-admin-faculty-harshil`), now reconciled and integrated on `integration/phase1-phase2-phase3-phase4`.
 
-## 1. Phase 4 Compatibility Audit (Read-Only)
-- Checked `origin/feat/phase4-admin-faculty-harshil` via `git fetch origin --prune` & read-only `git diff`:
-  - Branch now has **2 commits** beyond base `09c8573`:
-    - `5724870` — `feat(phase4-backend): add Admin & Faculty schema, hardened Edge Functions, and Deno tests`
-    - `900fcfb` — `feat(phase4-android): implement Admin & Faculty workflows, Room v13 cache, tests, and docs`
-  - **Do NOT blindly merge both branches** — there are **6 overlapping files**, led by a **Room `v12 → v13` version collision**:
-    | Overlapping File | Risk | Resolution Strategy (Merge Phase 3 First, Then Rebase Phase 4) |
-    |---|---|---|
-    | `app/schemas/com.example.learnhub.data.LearnHubDatabase/13.json` | **HIGH** | Keep Phase 3's `13.json`; renumber Phase 4's Room schema to `14.json` |
-    | `app/src/main/java/com/example/learnhub/data/LearnHubDatabase.kt` | **HIGH** | Keep Phase 3 `MIGRATION_12_13` (`version = 13`); bump Phase 4 to `version = 14` with `MIGRATION_13_14` adding Phase 4 entities/DAO |
-    | `app/src/androidTest/java/com/example/learnhub/Migration12To13Test.kt` | **HIGH** | Keep Phase 3's `Migration12To13Test.kt`; rename Phase 4's test to `Migration13To14Test.kt` |
-    | `app/src/androidTest/java/com/example/learnhub/Migration8To9Test.kt` | **LOW** | Both add `MIGRATION_12_13`; add `MIGRATION_13_14` after rebasing Phase 4 |
-    | `app/src/main/java/com/example/learnhub/MainActivity.kt` | **MEDIUM** | Combine Phase 3 LMS routes + `LearningDashboardSection` with Phase 4 `AdminDashboardSection`/`AdminWorkspaceScreen`/`FacultyWorkspaceScreen`, keeping `RoleAccessControlTest` labels intact |
-    | `app/src/main/java/com/example/learnhub/auth/AuthRoles.kt` | **LOW–MEDIUM** | Merge/union any new role helper functions cleanly |
-  - **Supabase migrations are properly ordered** with zero filename collision:
-    - Phase 3: `supabase/migrations/20261214000001_phase3_core_learning.sql`
-    - Phase 4: `supabase/migrations/20261215000001_phase4_admin_faculty.sql`
-  - **Adapter reconciliation note:** Phase 4 introduced `phase3contract/Phase3Contracts.kt` and `RoomAndSupabasePhase3Adapters.kt` prior to Phase 3 merging; during integration, wire Phase 4 directly to Phase 3's `com.example.learnhub.lms.*` repositories (and use `get_quiz_for_staff` RPC for staff quiz reads).
+## 1. Integration Resolution Summary
+All overlapping artifacts from Phase 3 and Phase 4 were reconciled cleanly on `integration/phase1-phase2-phase3-phase4`:
 
-## 2. Repositories & Entry Points (`com.example.learnhub.lms`)
-- `CourseCatalogRepository`: `observeCategories()`, `observeAllForManagement()`, `searchCourses(query, category, status, includeArchived, page, pageSize)`, `updateCourseMetadata(...)`, `setCourseStatus(...)`.
-- `CurriculumRepository`: section/lesson/resource CRUD, reorder (`reorderSections`, `reorderLessons`), completion tracking (`setLessonCompletion`), resume tracking (`recordLessonAccess`), and `syncCurriculumFromCloud(courseId)`.
-- `EnrollmentRepository`: `enrollUser(...)`, `cancelOwnEnrollment(...)`, `updateEnrollmentStatusAsStaff(...)`, `observeEnrollmentsForCourse(courseId, status)`.
-- `QuizRepository`: `saveQuiz(...)`, `saveQuestionWithOptions(...)`, `getStudentQuizQuestions(quizId)` (strips `isCorrect` & `explanation`), `submitQuizAttempt(...)` (supports server-side RPC grading when `preferServerGrading = true` and quiz is `SYNCED`).
-- `AssignmentRepository`: `saveAssignment(...)`, `submitAssignment(...)`, `gradeSubmission(...)`, `searchAssignments(...)`, `observeAllSubmissionsForAssignment(...)`.
-- `AnnouncementRepository`: `createAnnouncement(...)`, `updateAnnouncement(...)`, `deleteAnnouncement(...)`, `searchAnnouncements(...)`.
-- `LearningDashboardRepository`: `observeDashboardSummary(userEmail, userId, userRole)` emitting real DB-backed metrics (`enrolledCoursesCount`, `inProgressCoursesCount`, `completedCoursesCount`, `overallProgress`, `resumeLearning`, `upcomingDeadlines`, `recentAnnouncements`, `recentQuizAttempts`). Now rendered via `ui/lms/LearningDashboardSection.kt` inside `DashboardScreen` (`MainActivity.kt`).
+| Overlapping Artifact | Resolution Applied |
+|---|---|
+| `app/schemas/com.example.learnhub.data.LearnHubDatabase/13.json` | Preserved Phase 3's `13.json` unmodified; exported Phase 4 schema as `14.json` |
+| `app/src/main/java/com/example/learnhub/data/LearnHubDatabase.kt` | Preserved Phase 3 `MIGRATION_12_13` (`19` entities); upgraded DB to `version = 14` (`26` entities) with `MIGRATION_13_14` adding `users.accountStatus`, `users.lastUpdatedAt`, and the 7 Phase 4 cache tables + `Phase4CacheDao` |
+| `app/src/androidTest/java/com/example/learnhub/Migration12To13Test.kt` | Preserved Phase 3's `Migration12To13Test.kt` (added `MIGRATION_13_14` to `Room.databaseBuilder` for opening at v14) and created `Migration13To14Test.kt` (covering both `13→14` and `12→13→14`) |
+| `app/src/androidTest/java/com/example/learnhub/Migration8To9Test.kt` | Updated `Room.databaseBuilder` chains to include both `MIGRATION_12_13` and `MIGRATION_13_14` |
+| `app/src/main/java/com/example/learnhub/MainActivity.kt` | Combined Phase 3 LMS routes + `LearningDashboardSection` with Phase 4 `AdminWorkspaceScreen` (`adminWorkspace`) and `FacultyWorkspaceScreen` (`facultyWorkspace`), logout state reset, and `collectAsStateWithLifecycle(context = Dispatchers.Main)` |
+| `app/src/main/java/com/example/learnhub/auth/AuthRoles.kt` | Unioned Phase 3 (`isStaff`, `canCreateCourses`, `canCreateGlobalAnnouncements`, `canManageCourseAnnouncements`) and Phase 4 (`canAccessAdminConsole`, `canAccessFacultyWorkspace`, self-role/suspension guards) |
+| `app/src/main/java/com/example/learnhub/phase3contract/RoomAndSupabasePhase3Adapters.kt` | Added `RoomPhase3AssignmentOversightAdapter(AssignmentDao)` and wired it in `Phase4ServiceLocator` (`isPhase3ModuleConnected = true`) |
+| `supabase/migrations/20261215000001_phase4_admin_faculty.sql` & Edge Functions | Reconciled Phase 4 SQL policies and Edge Functions (`admin-user-management`, `admin-management`) from legacy names (`enrollments`, `quiz_results`) to Phase 3 tables (`course_enrollments`, `quiz_attempts`), aligned `is_assigned_to_course()` / `can_manage_course()` with `courses.instructor_id`, hardened `is_staff()` with `account_status = 'ACTIVE'`, and enforced `target_audience = 'course'` on Faculty announcements |
 
-## 3. Authorization Contract (`LmsAuthorization`)
-All write actions validate role + ownership using:
+## 2. Repositories & Entry Points (`com.example.learnhub.lms` & `com.example.learnhub.phase3contract`)
+- `CourseCatalogRepository`, `CurriculumRepository`, `EnrollmentRepository`, `QuizRepository`, `AssignmentRepository`, `AnnouncementRepository`, `LearningDashboardRepository`.
+- `CourseOversightDataSource` → `RoomAndSupabaseCourseOversightAdapter`
+- `AssignmentOversightDataSource` → `RoomPhase3AssignmentOversightAdapter` (live Room `AssignmentDao` oversight; `DeferredPhase3AssignmentOversightAdapter` retained for unit test isolation).
+
+## 3. Authorization Contract (`AuthRoles` & `LmsAuthorization`)
 - `AuthRoles.isAdmin(role)` / `AuthRoles.isFacultyOrInstructor(role)` / `AuthRoles.isStaff(role)`
+- `AuthRoles.canAccessAdminConsole(role)` (`Admin` only)
+- `AuthRoles.canAccessFacultyWorkspace(role)` (`Faculty` / `Instructor`; `Admin` also allowed on route)
 - `LmsAuthorization.canManageCourse(...)` — `Admin` OR owning `Faculty`/`Instructor`
 - `LmsAuthorization.canCreateAnnouncement(...)` — `Admin` for global/audience-wide, owning `Faculty`/`Instructor` for `course`-scoped only
 - `LmsAuthorization.canViewAnnouncement(...)` — filters drafts and audience/enrollment scoping
 
 ## 4. Supabase Staff Quiz Authoring & RLS Notes
-Because `quiz_options.is_correct` and `quiz_questions.explanation` are column-revoked from direct `SELECT` for ALL `authenticated` users (Postgres applies column grants by role, not RLS predicate):
-- Phase 4 Admin/Faculty quiz editing UIs syncing from Supabase MUST call the `SECURITY DEFINER` RPC:
-  ```sql
-  SELECT public.get_quiz_for_staff('<quiz_uuid>');
-  ```
-- When inserting/updating `quiz_options` or `quiz_questions` directly via PostgREST, avoid `RETURNING *` (select only non-revoked columns or re-read via `get_quiz_for_staff`).
+Because `quiz_options.is_correct` and `quiz_questions.explanation` are column-revoked from direct `SELECT` for ALL `authenticated` users:
+- Staff quiz editing UIs syncing from Supabase MUST call `public.get_quiz_for_staff('<quiz_uuid>')`.
 - Student views MUST continue using `Columns.list(...)` excluding `is_correct` and `explanation`, and grading MUST continue calling `submit_quiz_attempt(p_quiz_id, p_answers)`.
 - `enforce_enrollment_status_transition()` blocks non-managers from transitioning `pending`/`rejected`/`cancelled` enrollments directly to `active` OR `completed`.
 - `resources_select_accessible` requires the parent lesson to be published (`is_published = true`) for non-managers.
 
-## 5. Storage & Media Contract
-Because `storage-kt` is not installed and no Supabase `[storage]` bucket is configured:
-- Direct binary file uploads are unavailable (UI dialogs explicitly inform users).
-- All media, thumbnail, resource, and assignment attachment fields accept validated `https://` URLs (`HttpsUrlValidator`) plus optional metadata (`mimeType`, `attachmentName`).
-- `http:`, `javascript:`, `file:`, and `content:` schemes are rejected both on Android and in PostgreSQL `CHECK` constraints.
-- If Phase 4 adds binary uploads, introduce a dedicated `storage-kt` module and signed URL bucket policy without breaking existing URL columns.
-
-## 6. Offline-First Sync & Navigation Contract
+## 5. Offline-First Sync & Navigation Contract
 - New local rows default to `syncStatus = "LOCAL_ONLY"` (or `"PENDING_UPLOAD"` when remote enrollment fails while offline).
 - Cloud-synced rows are marked `"SYNCED"`.
-- Sync methods never wipe local cached Room tables on partial or offline failures.
-- Navigation screens exposed in `MainActivity.kt`:
-  - `"curriculumManagement"`, `"enhancedLessonViewer"`, `"quizManagement"`, `"dynamicQuiz"`, `"assignments"`, `"enrollmentManagement"`, `"lmsAnnouncements"`.
+- Navigation routes in `MainActivity.kt`:
+  - Phase 3: `"curriculumManagement"`, `"enhancedLessonViewer"`, `"quizManagement"`, `"dynamicQuiz"`, `"assignments"`, `"enrollmentManagement"`, `"lmsAnnouncements"`.
+  - Phase 4: `"adminWorkspace"`, `"facultyWorkspace"`.
 - All Compose `collectAsStateWithLifecycle(...)` calls MUST pass `context = Dispatchers.Main`.
-- Existing `DashboardScreen` labels asserted by `RoleAccessControlTest` (`"My Dashboard"`, `"Create Announcement"`, and role-gated `"Manage Users"`, `"Manage Courses"`, `"Legacy Reconciliation"`) must remain preserved.
+- Existing `DashboardScreen` labels asserted by `RoleAccessControlTest` (`"My Dashboard"`, `"Create Announcement"`, `"Manage Users"`, `"Manage Courses"`, `"Legacy Reconciliation"`) remain preserved.

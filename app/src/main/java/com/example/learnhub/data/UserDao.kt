@@ -148,14 +148,46 @@ interface UserDao {
 
     @Query("""
     UPDATE users
-    SET role = :newRole
+    SET role = :newRole,
+        lastUpdatedAt = :updatedAt
     WHERE id = :userId
 """)
     suspend fun updateUserRole(
         userId: Int,
-        newRole: String
+        newRole: String,
+        updatedAt: Long = System.currentTimeMillis()
     )
 
+    @Query("""
+    UPDATE users
+    SET accountStatus = :accountStatus,
+        lastUpdatedAt = :updatedAt
+    WHERE supabaseUserId = :supabaseUserId
+""")
+    suspend fun updateUserAccountStatusBySupabaseId(
+        supabaseUserId: String,
+        accountStatus: String,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("""
+    UPDATE users
+    SET name = :name,
+        phone = :phone,
+        bio = :bio,
+        lastUpdatedAt = :updatedAt
+    WHERE supabaseUserId = :supabaseUserId
+""")
+    suspend fun updateUserProfileFieldsBySupabaseId(
+        supabaseUserId: String,
+        name: String,
+        phone: String,
+        bio: String,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("SELECT * FROM users WHERE role IN (:roles) ORDER BY name ASC")
+    fun getUsersByRoles(roles: List<String>): Flow<List<UserEntity>>
 
     @Query("DELETE FROM users")
     suspend fun deleteAllUsers()

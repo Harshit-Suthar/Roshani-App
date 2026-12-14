@@ -116,7 +116,10 @@ class Migration12To13Test {
             context,
             LearnHubDatabase::class.java,
             testDbName
-        ).addMigrations(LearnHubDatabase.MIGRATION_12_13).build()
+        ).addMigrations(
+            LearnHubDatabase.MIGRATION_12_13,
+            LearnHubDatabase.MIGRATION_13_14
+        ).build()
 
         try {
             runBlocking {

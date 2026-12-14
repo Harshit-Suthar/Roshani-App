@@ -537,18 +537,26 @@ class LearnHubAuthRepository(
         newRole: String
     ): Result<Unit> {
         return try {
-            AuthRoles.requireRoleChangeAuthorized(actorRole = actorRole, newRole = newRole)
+            val activeSession = authGateway.currentSession()
+            val actorSupabaseId = activeSession?.user?.id?.trim().orEmpty()
+            val targetSupabaseId = targetUser.supabaseUserId?.trim().orEmpty()
+
+            AuthRoles.requireRoleChangeAuthorized(
+                actorRole = actorRole,
+                newRole = newRole,
+                actorUserId = actorSupabaseId.ifEmpty { null },
+                targetUserId = targetSupabaseId.ifEmpty { null }
+            )
             val normalizedNewRole = AuthRoles.normalizeRole(newRole)
 
             // Fail-closed: backend authorization is mandatory for every role change.
-            val activeToken = authGateway.currentSession()?.accessToken?.trim().orEmpty()
+            val activeToken = activeSession?.accessToken?.trim().orEmpty()
             if (activeToken.isEmpty()) {
                 return Result.failure(
                     SecurityException("An active authenticated session is required for Admin role changes.")
                 )
             }
 
-            val targetSupabaseId = targetUser.supabaseUserId?.trim().orEmpty()
             if (targetSupabaseId.isEmpty()) {
                 return Result.failure(
                     IllegalStateException("Target user must have a verified Supabase user ID before modifying roles.")

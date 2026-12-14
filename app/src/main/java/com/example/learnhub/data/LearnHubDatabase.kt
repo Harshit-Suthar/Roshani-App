@@ -7,6 +7,14 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.learnhub.admin.data.AdminSettingsCacheEntity
+import com.example.learnhub.admin.data.AuditLogCacheEntity
+import com.example.learnhub.admin.data.BatchCacheEntity
+import com.example.learnhub.admin.data.BatchMembershipCacheEntity
+import com.example.learnhub.admin.data.CourseCategoryCacheEntity
+import com.example.learnhub.admin.data.FacultyCourseAssignmentCacheEntity
+import com.example.learnhub.admin.data.ManagementAlertCacheEntity
+import com.example.learnhub.admin.data.Phase4CacheDao
 import com.example.learnhub.data.phase3.AssignmentDao
 import com.example.learnhub.data.phase3.AssignmentEntity
 import com.example.learnhub.data.phase3.AssignmentSubmissionEntity
@@ -43,9 +51,16 @@ import com.example.learnhub.data.phase3.QuizQuestionEntity
         QuizAttemptEntity::class,
         QuizAnswerEntity::class,
         AssignmentEntity::class,
-        AssignmentSubmissionEntity::class
+        AssignmentSubmissionEntity::class,
+        FacultyCourseAssignmentCacheEntity::class,
+        BatchCacheEntity::class,
+        BatchMembershipCacheEntity::class,
+        CourseCategoryCacheEntity::class,
+        AdminSettingsCacheEntity::class,
+        AuditLogCacheEntity::class,
+        ManagementAlertCacheEntity::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = true
 )
 abstract class LearnHubDatabase : RoomDatabase() {
@@ -75,6 +90,8 @@ abstract class LearnHubDatabase : RoomDatabase() {
     abstract fun quizDao(): QuizDao
 
     abstract fun assignmentDao(): AssignmentDao
+
+    abstract fun phase4CacheDao(): Phase4CacheDao
 
     companion object {
 
@@ -1042,9 +1059,175 @@ abstract class LearnHubDatabase : RoomDatabase() {
                 check(queryCount(db, "SELECT COUNT(*) FROM `announcements`") == oldAnnouncementsCount) {
                     "MIGRATION_12_13 announcements count mismatch"
                 }
+
                 db.query("PRAGMA foreign_key_check").use { cursor ->
                     check(!cursor.moveToFirst()) {
                         "MIGRATION_12_13 foreign_key_check failed for table=${cursor.getString(0)}"
+                    }
+                }
+            }
+        }
+
+        // Migration from database version 13 to version 14 (Phase 4 Admin & Faculty offline caches)
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val oldUsersCount = queryCount(db, "SELECT COUNT(*) FROM `users`")
+
+                db.execSQL(
+                    "ALTER TABLE `users` ADD COLUMN `accountStatus` TEXT NOT NULL DEFAULT 'ACTIVE'"
+                )
+                db.execSQL(
+                    "ALTER TABLE `users` ADD COLUMN `lastUpdatedAt` INTEGER NOT NULL DEFAULT 0"
+                )
+
+                val newUsersCount = queryCount(db, "SELECT COUNT(*) FROM `users`")
+                check(oldUsersCount == newUsersCount) {
+                    "MIGRATION_13_14 users count mismatch: old=$oldUsersCount, new=$newUsersCount"
+                }
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `faculty_course_assignments_cache` (
+                        `id` TEXT NOT NULL,
+                        `facultyUserId` TEXT NOT NULL,
+                        `facultyName` TEXT NOT NULL,
+                        `facultyRole` TEXT NOT NULL,
+                        `courseId` TEXT NOT NULL,
+                        `courseTitle` TEXT NOT NULL,
+                        `courseCategory` TEXT NOT NULL,
+                        `assignmentRole` TEXT NOT NULL,
+                        `isActive` INTEGER NOT NULL,
+                        `assignedAt` TEXT NOT NULL,
+                        `cachedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                """)
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_faculty_course_assignments_cache_facultyUserId` ON `faculty_course_assignments_cache` (`facultyUserId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_faculty_course_assignments_cache_courseId` ON `faculty_course_assignments_cache` (`courseId`)"
+                )
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `batches_cache` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `code` TEXT NOT NULL,
+                        `courseId` TEXT NOT NULL,
+                        `courseTitle` TEXT NOT NULL,
+                        `academicTerm` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `maxCapacity` INTEGER,
+                        `studentCount` INTEGER NOT NULL,
+                        `facultyCount` INTEGER NOT NULL,
+                        `cachedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                """)
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_batches_cache_courseId` ON `batches_cache` (`courseId`)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_batches_cache_code` ON `batches_cache` (`code`)"
+                )
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `batch_memberships_cache` (
+                        `id` TEXT NOT NULL,
+                        `batchId` TEXT NOT NULL,
+                        `userId` TEXT NOT NULL,
+                        `memberRole` TEXT NOT NULL,
+                        `isActive` INTEGER NOT NULL,
+                        `joinedAt` TEXT NOT NULL,
+                        `cachedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                """)
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_batch_memberships_cache_batchId` ON `batch_memberships_cache` (`batchId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_batch_memberships_cache_userId` ON `batch_memberships_cache` (`userId`)"
+                )
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `course_categories_cache` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `isActive` INTEGER NOT NULL,
+                        `sortOrder` INTEGER NOT NULL,
+                        `cachedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                """)
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_course_categories_cache_name` ON `course_categories_cache` (`name`)"
+                )
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `admin_settings_cache` (
+                        `settingKey` TEXT NOT NULL,
+                        `organizationName` TEXT NOT NULL,
+                        `academicYear` TEXT NOT NULL,
+                        `defaultEnrollmentPolicy` TEXT NOT NULL,
+                        `inAppAlertsEnabled` INTEGER NOT NULL,
+                        `emailNotificationsEnabled` INTEGER NOT NULL,
+                        `defaultMaxBatchSize` INTEGER NOT NULL,
+                        `maintenanceMode` INTEGER NOT NULL,
+                        `updatedAt` TEXT NOT NULL,
+                        `cachedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`settingKey`)
+                    )
+                """)
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `audit_logs_cache` (
+                        `id` TEXT NOT NULL,
+                        `actorUserId` TEXT,
+                        `targetUserId` TEXT,
+                        `eventType` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `metadataJson` TEXT NOT NULL,
+                        `createdAt` TEXT NOT NULL,
+                        `cachedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                """)
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_audit_logs_cache_createdAt` ON `audit_logs_cache` (`createdAt`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_audit_logs_cache_eventType` ON `audit_logs_cache` (`eventType`)"
+                )
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `management_alerts_cache` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `message` TEXT NOT NULL,
+                        `alertType` TEXT NOT NULL,
+                        `severity` TEXT NOT NULL,
+                        `targetRole` TEXT,
+                        `recipientUserId` TEXT,
+                        `courseId` TEXT,
+                        `batchId` TEXT,
+                        `isRead` INTEGER NOT NULL,
+                        `createdAt` TEXT NOT NULL,
+                        `cachedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                """)
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_management_alerts_cache_isRead` ON `management_alerts_cache` (`isRead`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_management_alerts_cache_createdAt` ON `management_alerts_cache` (`createdAt`)"
+                )
+
+                db.query("PRAGMA foreign_key_check").use { cursor ->
+                    check(!cursor.moveToFirst()) {
+                        "MIGRATION_13_14 foreign_key_check failed for table=${cursor.getString(0)}"
                     }
                 }
             }
@@ -1075,7 +1258,8 @@ abstract class LearnHubDatabase : RoomDatabase() {
                         MIGRATION_9_10,
                         MIGRATION_10_11,
                         MIGRATION_11_12,
-                        MIGRATION_12_13
+                        MIGRATION_12_13,
+                        MIGRATION_13_14
                     )
                     .build()
 

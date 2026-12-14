@@ -1,4 +1,3 @@
-
 package com.example.learnhub.data
 
 import androidx.room.Entity
@@ -19,5 +18,7 @@ data class UserEntity(
     val phone: String = "",
     val bio: String = "",
     val role: String = "Student",
-    val supabaseUserId: String? = null
+    val supabaseUserId: String? = null,
+    val accountStatus: String = "ACTIVE",
+    val lastUpdatedAt: Long = 0L
 )

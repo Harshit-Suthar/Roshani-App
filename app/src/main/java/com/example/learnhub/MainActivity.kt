@@ -39,7 +39,12 @@ import com.example.learnhub.data.SupabaseProfile
 import com.example.learnhub.data.SupabaseProfileRepository
 import com.example.learnhub.data.UserDao
 import com.example.learnhub.data.UserEntity
+import com.example.learnhub.admin.data.Phase4ServiceLocator
+import com.example.learnhub.admin.ui.AdminWorkspaceScreen
+import com.example.learnhub.admin.ui.AdminWorkspaceViewModel
 import com.example.learnhub.data.phase3.LessonEntity
+import com.example.learnhub.faculty.ui.FacultyWorkspaceScreen
+import com.example.learnhub.faculty.ui.FacultyWorkspaceViewModel
 import com.example.learnhub.lms.AnnouncementRepository
 import com.example.learnhub.lms.AssignmentRepository
 import com.example.learnhub.lms.CourseCatalogRepository
@@ -276,6 +281,8 @@ fun DashboardScreen(
     onOpenUserManagement: () -> Unit = {},
     onOpenCourseManagement: () -> Unit = {},
     onOpenLegacyReconciliation: () -> Unit = {},
+    onOpenAdminWorkspace: () -> Unit = {},
+    onOpenFacultyWorkspace: () -> Unit = {},
     onLogout: () -> Unit = {},
     learningSummary: com.example.learnhub.lms.LearningDashboardSummary? = null,
     isSummaryLoading: Boolean = false,
@@ -561,6 +568,40 @@ fun DashboardScreen(
                 ) {
                     val badgeSuffix = if (pendingLegacyCount > 0) " ($pendingLegacyCount pending)" else ""
                     Text("Legacy Reconciliation$badgeSuffix", fontWeight = FontWeight.Bold)
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Button(
+                    onClick = onOpenAdminWorkspace,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NavyAbyss,
+                        contentColor = PureWhite
+                    )
+                ) {
+                    Text("Admin Console", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            if (AuthRoles.canAccessFacultyWorkspace(normalizeUserRole(userRole))) {
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Button(
+                    onClick = onOpenFacultyWorkspace,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RoyalNavy,
+                        contentColor = PureWhite
+                    )
+                ) {
+                    Text("Faculty Workspace", fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -946,6 +987,26 @@ fun LearnHubApp(
             encryptedSessionManager = SupabaseClientProvider.encryptedSessionManager
         )
     }
+    val adminManagementRepository = remember(database, authRepository, databaseOverride) {
+        if (databaseOverride != null) {
+            Phase4ServiceLocator.createRepository(
+                database = database,
+                authRepository = authRepository,
+                accessTokenProvider = { null }
+            )
+        } else {
+            Phase4ServiceLocator.createRepository(
+                database = database,
+                authRepository = authRepository
+            )
+        }
+    }
+    val adminWorkspaceViewModel = remember(adminManagementRepository) {
+        AdminWorkspaceViewModel(adminManagementRepository)
+    }
+    val facultyWorkspaceViewModel = remember(adminManagementRepository) {
+        FacultyWorkspaceViewModel(adminManagementRepository)
+    }
 
     var isSampleDataReady by remember {
         mutableStateOf(false)
@@ -1193,6 +1254,20 @@ fun LearnHubApp(
 
     val isProfileResolved = currentSupabaseUserId.isBlank() || userProfileLoadState.first
     val userProfile = userProfileLoadState.second
+
+    val resolvedActorRole = normalizeUserRole(userProfile?.role)
+    LaunchedEffect(resolvedActorRole, currentSupabaseUserId, currentUserEmail) {
+        adminWorkspaceViewModel.configureActor(
+            role = resolvedActorRole,
+            userId = currentSupabaseUserId,
+            email = currentUserEmail
+        )
+        facultyWorkspaceViewModel.configureActor(
+            role = resolvedActorRole,
+            userId = currentSupabaseUserId,
+            email = currentUserEmail
+        )
+    }
 
     val allUsers by allUsersFlow
         .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main)
@@ -1545,6 +1620,12 @@ fun LearnHubApp(
                     reconciliationStatusMessage = null
                     currentScreen = "legacyReconciliation"
                 },
+                onOpenAdminWorkspace = {
+                    currentScreen = "adminWorkspace"
+                },
+                onOpenFacultyWorkspace = {
+                    currentScreen = "facultyWorkspace"
+                },
                 learningSummary = dashboardSummary,
                 isSummaryLoading = normalizedUserEmail.isNotBlank() && dashboardSummary == null && dashboardSummaryError == null,
                 summaryErrorMessage = dashboardSummaryError,
@@ -1612,6 +1693,11 @@ fun LearnHubApp(
                             currentUserEmail = ""
                             selectedCourse = null
                             selectedLesson = null
+                            selectedManagedCourse = null
+                            selectedPhase3Lesson = null
+                            phase3OrderedLessons = emptyList()
+                            phase3ReturnScreen = "courseManagement"
+                            dashboardSummaryError = null
                             quizResult = null
                             authStatusMessage = null
                             isAuthLoading = false
@@ -2450,6 +2536,51 @@ fun LearnHubApp(
                         reconciliationStatusMessage = null
                         currentScreen = "dashboard"
                     }
+                )
+            } else {
+                LaunchedEffect(Unit) {
+                    currentScreen = "dashboard"
+                }
+            }
+        }
+
+        "adminWorkspace" -> {
+            if (!isProfileResolved) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = RoyalNavy)
+                }
+            } else if (AuthRoles.canAccessAdminConsole(normalizeUserRole(userProfile?.role))) {
+                AdminWorkspaceScreen(
+                    viewModel = adminWorkspaceViewModel,
+                    onBack = { currentScreen = "dashboard" },
+                    onUnauthorized = { currentScreen = "dashboard" }
+                )
+            } else {
+                LaunchedEffect(Unit) {
+                    currentScreen = "dashboard"
+                }
+            }
+        }
+
+        "facultyWorkspace" -> {
+            if (!isProfileResolved) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = RoyalNavy)
+                }
+            } else if (
+                AuthRoles.canAccessFacultyWorkspace(normalizeUserRole(userProfile?.role)) ||
+                AuthRoles.isAdmin(normalizeUserRole(userProfile?.role))
+            ) {
+                FacultyWorkspaceScreen(
+                    viewModel = facultyWorkspaceViewModel,
+                    onBack = { currentScreen = "dashboard" },
+                    onUnauthorized = { currentScreen = "dashboard" }
                 )
             } else {
                 LaunchedEffect(Unit) {
