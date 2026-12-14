@@ -22,5 +22,12 @@ data class EnrollmentEntity(
     val userEmail: String,
     val courseId: String,
     val progress: Float = 0f,
-    val enrolledAt: Long = System.currentTimeMillis()
+    val enrolledAt: Long = System.currentTimeMillis(),
+    val userId: String? = null,
+    val status: String = "active",
+    val lastAccessedAt: Long? = null,
+    val lastLessonId: String? = null,
+    val completedAt: Long? = null,
+    val syncStatus: String = "SYNCED",
+    val updatedAt: Long = 0L
 )

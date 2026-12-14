@@ -42,6 +42,12 @@ object AuthRoles {
 
     fun canManageCourses(actorRole: String?): Boolean = isAdmin(actorRole)
 
+    fun isStaff(actorRole: String?): Boolean = isAdmin(actorRole) || isFacultyOrInstructor(actorRole)
+
+    fun canCreateCourses(actorRole: String?): Boolean = isStaff(actorRole)
+
+    fun canCreateGlobalAnnouncements(actorRole: String?): Boolean = isAdmin(actorRole)
+
     fun canReconcileLegacy(actorRole: String?): Boolean = isAdmin(actorRole)
 
     fun requireRoleChangeAuthorized(

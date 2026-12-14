@@ -115,4 +115,61 @@ interface LessonProgressDao {
         userEmail: String,
         courseId: String
     ): Flow<Int>
+
+    @Query("""
+        SELECT COUNT(DISTINCT COALESCE(lessonUuid, CAST(lessonId AS TEXT)))
+        FROM lesson_progress
+        WHERE LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+          AND courseId = :courseId
+          AND completed = 1
+    """)
+    suspend fun countCompletedDistinctOnce(
+        userEmail: String,
+        courseId: String
+    ): Int
+
+    @Query("""
+        SELECT lessonUuid FROM lesson_progress
+        WHERE LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+          AND courseId = :courseId
+          AND completed = 1
+          AND lessonUuid IS NOT NULL
+    """)
+    fun observeCompletedLessonUuids(
+        userEmail: String,
+        courseId: String
+    ): Flow<List<String>>
+
+    @Query("""
+        SELECT * FROM lesson_progress
+        WHERE LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+          AND courseId = :courseId
+          AND lessonUuid = :lessonUuid
+        LIMIT 1
+    """)
+    suspend fun getProgressByLessonUuidOnce(
+        userEmail: String,
+        courseId: String,
+        lessonUuid: String
+    ): LessonProgressEntity?
+
+    @Query("""
+        SELECT * FROM lesson_progress
+        WHERE LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+          AND courseId = :courseId
+        ORDER BY lastAccessedAt DESC
+        LIMIT 1
+    """)
+    suspend fun getMostRecentLessonForCourseOnce(
+        userEmail: String,
+        courseId: String
+    ): LessonProgressEntity?
+
+    @Query("""
+        SELECT * FROM lesson_progress
+        WHERE LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+        ORDER BY lastAccessedAt DESC
+        LIMIT 1
+    """)
+    suspend fun getMostRecentLessonForUserOnce(userEmail: String): LessonProgressEntity?
 }
