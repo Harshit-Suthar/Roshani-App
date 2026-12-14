@@ -29,5 +29,15 @@ data class LessonProgressEntity(
 
     val lessonTitle: String,
 
-    val completed: Boolean = true
+    val completed: Boolean = true,
+
+    val userId: String? = null,
+
+    val lessonUuid: String? = null,
+
+    val lastAccessedAt: Long = 0L,
+
+    val completedAt: Long? = null,
+
+    val syncStatus: String = "SYNCED"
 )

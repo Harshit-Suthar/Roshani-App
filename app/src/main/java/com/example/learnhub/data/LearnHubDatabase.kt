@@ -7,6 +7,21 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.learnhub.data.phase3.AssignmentDao
+import com.example.learnhub.data.phase3.AssignmentEntity
+import com.example.learnhub.data.phase3.AssignmentSubmissionEntity
+import com.example.learnhub.data.phase3.CourseSectionDao
+import com.example.learnhub.data.phase3.CourseSectionEntity
+import com.example.learnhub.data.phase3.LessonDao
+import com.example.learnhub.data.phase3.LessonEntity
+import com.example.learnhub.data.phase3.LessonResourceDao
+import com.example.learnhub.data.phase3.LessonResourceEntity
+import com.example.learnhub.data.phase3.QuizAnswerEntity
+import com.example.learnhub.data.phase3.QuizAttemptEntity
+import com.example.learnhub.data.phase3.QuizDao
+import com.example.learnhub.data.phase3.QuizEntity
+import com.example.learnhub.data.phase3.QuizOptionEntity
+import com.example.learnhub.data.phase3.QuizQuestionEntity
 
 @Database(
     entities = [
@@ -18,9 +33,19 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         EnrollmentEntity::class,
         LegacyCourseProgressEntity::class,
         LegacyUnresolvedEnrollmentEntity::class,
-        LegacyUnresolvedLessonProgressEntity::class
+        LegacyUnresolvedLessonProgressEntity::class,
+        CourseSectionEntity::class,
+        LessonEntity::class,
+        LessonResourceEntity::class,
+        QuizEntity::class,
+        QuizQuestionEntity::class,
+        QuizOptionEntity::class,
+        QuizAttemptEntity::class,
+        QuizAnswerEntity::class,
+        AssignmentEntity::class,
+        AssignmentSubmissionEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = true
 )
 abstract class LearnHubDatabase : RoomDatabase() {
@@ -40,6 +65,16 @@ abstract class LearnHubDatabase : RoomDatabase() {
     abstract fun legacyCourseProgressDao(): LegacyCourseProgressDao
 
     abstract fun legacyUnresolvedDao(): LegacyUnresolvedDao
+
+    abstract fun courseSectionDao(): CourseSectionDao
+
+    abstract fun lessonDao(): LessonDao
+
+    abstract fun lessonResourceDao(): LessonResourceDao
+
+    abstract fun quizDao(): QuizDao
+
+    abstract fun assignmentDao(): AssignmentDao
 
     companion object {
 
@@ -739,6 +774,282 @@ abstract class LearnHubDatabase : RoomDatabase() {
             }
         }
 
+        // Migration from database version 12 to version 13 (Phase 3 Core LMS Modules)
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val oldCoursesCount = queryCount(db, "SELECT COUNT(*) FROM `courses`")
+                val oldEnrollmentsCount = queryCount(db, "SELECT COUNT(*) FROM `enrollments`")
+                val oldProgressCount = queryCount(db, "SELECT COUNT(*) FROM `lesson_progress`")
+                val oldAnnouncementsCount = queryCount(db, "SELECT COUNT(*) FROM `announcements`")
+
+                // 1. Additive extensions to existing tables
+                db.execSQL("ALTER TABLE `courses` ADD COLUMN `status` TEXT NOT NULL DEFAULT 'published'")
+                db.execSQL("ALTER TABLE `courses` ADD COLUMN `thumbnailUrl` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `courses` ADD COLUMN `instructorId` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `courses` ADD COLUMN `enrollmentType` TEXT NOT NULL DEFAULT 'open'")
+                db.execSQL("ALTER TABLE `courses` ADD COLUMN `updatedAt` INTEGER DEFAULT NULL")
+
+                db.execSQL("ALTER TABLE `enrollments` ADD COLUMN `userId` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `enrollments` ADD COLUMN `status` TEXT NOT NULL DEFAULT 'active'")
+                db.execSQL("ALTER TABLE `enrollments` ADD COLUMN `lastAccessedAt` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `enrollments` ADD COLUMN `lastLessonId` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `enrollments` ADD COLUMN `completedAt` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `enrollments` ADD COLUMN `syncStatus` TEXT NOT NULL DEFAULT 'SYNCED'")
+                db.execSQL("ALTER TABLE `enrollments` ADD COLUMN `updatedAt` INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE `lesson_progress` ADD COLUMN `userId` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `lesson_progress` ADD COLUMN `lessonUuid` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `lesson_progress` ADD COLUMN `lastAccessedAt` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `lesson_progress` ADD COLUMN `completedAt` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `lesson_progress` ADD COLUMN `syncStatus` TEXT NOT NULL DEFAULT 'SYNCED'")
+
+                db.execSQL("ALTER TABLE `announcements` ADD COLUMN `targetAudience` TEXT NOT NULL DEFAULT 'all'")
+                db.execSQL("ALTER TABLE `announcements` ADD COLUMN `status` TEXT NOT NULL DEFAULT 'published'")
+                db.execSQL("ALTER TABLE `announcements` ADD COLUMN `createdByUserId` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `announcements` ADD COLUMN `publishedAt` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `announcements` ADD COLUMN `updatedAt` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `announcements` ADD COLUMN `remoteId` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `announcements` ADD COLUMN `syncStatus` TEXT NOT NULL DEFAULT 'LOCAL_ONLY'")
+
+                // 2. Module B: Course curriculum tables
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `course_sections` (
+                        `id` TEXT NOT NULL,
+                        `courseId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `sortOrder` INTEGER NOT NULL,
+                        `isPublished` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `syncStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`courseId`) REFERENCES `courses`(`id`) ON UPDATE CASCADE ON DELETE CASCADE
+                    )
+                """)
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_course_sections_courseId_sortOrder` ON `course_sections` (`courseId`, `sortOrder`)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `lessons` (
+                        `id` TEXT NOT NULL,
+                        `courseId` TEXT NOT NULL,
+                        `sectionId` TEXT NOT NULL,
+                        `legacyLessonNumber` INTEGER,
+                        `title` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `lessonType` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `mediaUrl` TEXT,
+                        `duration` TEXT NOT NULL,
+                        `sortOrder` INTEGER NOT NULL,
+                        `isPublished` INTEGER NOT NULL,
+                        `isPreview` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `syncStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`courseId`) REFERENCES `courses`(`id`) ON UPDATE CASCADE ON DELETE CASCADE,
+                        FOREIGN KEY(`sectionId`) REFERENCES `course_sections`(`id`) ON UPDATE CASCADE ON DELETE CASCADE
+                    )
+                """)
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_lessons_courseId_sectionId_sortOrder` ON `lessons` (`courseId`, `sectionId`, `sortOrder`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_lessons_sectionId_sortOrder` ON `lessons` (`sectionId`, `sortOrder`)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `lesson_resources` (
+                        `id` TEXT NOT NULL,
+                        `lessonId` TEXT NOT NULL,
+                        `courseId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `resourceType` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `mimeType` TEXT,
+                        `sortOrder` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `syncStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`lessonId`) REFERENCES `lessons`(`id`) ON UPDATE CASCADE ON DELETE CASCADE,
+                        FOREIGN KEY(`courseId`) REFERENCES `courses`(`id`) ON UPDATE CASCADE ON DELETE CASCADE
+                    )
+                """)
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_lesson_resources_lessonId_sortOrder` ON `lesson_resources` (`lessonId`, `sortOrder`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_lesson_resources_courseId` ON `lesson_resources` (`courseId`)")
+
+                // 3. Module E: Quiz & assessment tables
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `quizzes` (
+                        `id` TEXT NOT NULL,
+                        `courseId` TEXT NOT NULL,
+                        `lessonId` TEXT,
+                        `title` TEXT NOT NULL,
+                        `instructions` TEXT NOT NULL,
+                        `passingPercentage` REAL NOT NULL,
+                        `maxAttempts` INTEGER NOT NULL,
+                        `isPublished` INTEGER NOT NULL,
+                        `availableFrom` INTEGER,
+                        `availableUntil` INTEGER,
+                        `createdByUserId` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `syncStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`courseId`) REFERENCES `courses`(`id`) ON UPDATE CASCADE ON DELETE CASCADE,
+                        FOREIGN KEY(`lessonId`) REFERENCES `lessons`(`id`) ON UPDATE CASCADE ON DELETE SET NULL
+                    )
+                """)
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_quizzes_courseId_isPublished` ON `quizzes` (`courseId`, `isPublished`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_quizzes_lessonId` ON `quizzes` (`lessonId`)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `quiz_questions` (
+                        `id` TEXT NOT NULL,
+                        `quizId` TEXT NOT NULL,
+                        `courseId` TEXT NOT NULL,
+                        `questionText` TEXT NOT NULL,
+                        `questionType` TEXT NOT NULL,
+                        `explanation` TEXT NOT NULL,
+                        `points` INTEGER NOT NULL,
+                        `sortOrder` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `syncStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`quizId`) REFERENCES `quizzes`(`id`) ON UPDATE CASCADE ON DELETE CASCADE
+                    )
+                """)
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_quiz_questions_quizId_sortOrder` ON `quiz_questions` (`quizId`, `sortOrder`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_quiz_questions_courseId` ON `quiz_questions` (`courseId`)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `quiz_options` (
+                        `id` TEXT NOT NULL,
+                        `questionId` TEXT NOT NULL,
+                        `courseId` TEXT NOT NULL,
+                        `optionText` TEXT NOT NULL,
+                        `isCorrect` INTEGER,
+                        `sortOrder` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`questionId`) REFERENCES `quiz_questions`(`id`) ON UPDATE CASCADE ON DELETE CASCADE
+                    )
+                """)
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_quiz_options_questionId_sortOrder` ON `quiz_options` (`questionId`, `sortOrder`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_quiz_options_courseId` ON `quiz_options` (`courseId`)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `quiz_attempts` (
+                        `id` TEXT NOT NULL,
+                        `quizId` TEXT NOT NULL,
+                        `courseId` TEXT NOT NULL,
+                        `userEmail` TEXT NOT NULL,
+                        `userId` TEXT,
+                        `status` TEXT NOT NULL,
+                        `totalQuestions` INTEGER NOT NULL,
+                        `correctAnswers` INTEGER NOT NULL,
+                        `incorrectAnswers` INTEGER NOT NULL,
+                        `unanswered` INTEGER NOT NULL,
+                        `scorePoints` INTEGER NOT NULL,
+                        `maxPoints` INTEGER NOT NULL,
+                        `percentage` REAL NOT NULL,
+                        `passed` INTEGER NOT NULL,
+                        `startedAt` INTEGER NOT NULL,
+                        `submittedAt` INTEGER,
+                        `syncStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`quizId`) REFERENCES `quizzes`(`id`) ON UPDATE CASCADE ON DELETE CASCADE,
+                        FOREIGN KEY(`courseId`) REFERENCES `courses`(`id`) ON UPDATE CASCADE ON DELETE CASCADE
+                    )
+                """)
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_quiz_attempts_userEmail_quizId_startedAt` ON `quiz_attempts` (`userEmail`, `quizId`, `startedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_quiz_attempts_courseId_userEmail` ON `quiz_attempts` (`courseId`, `userEmail`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_quiz_attempts_quizId` ON `quiz_attempts` (`quizId`)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `quiz_answers` (
+                        `id` TEXT NOT NULL,
+                        `attemptId` TEXT NOT NULL,
+                        `questionId` TEXT NOT NULL,
+                        `selectedOptionId` TEXT,
+                        `isCorrect` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`attemptId`) REFERENCES `quiz_attempts`(`id`) ON UPDATE CASCADE ON DELETE CASCADE,
+                        FOREIGN KEY(`questionId`) REFERENCES `quiz_questions`(`id`) ON UPDATE CASCADE ON DELETE CASCADE
+                    )
+                """)
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_quiz_answers_attemptId_questionId` ON `quiz_answers` (`attemptId`, `questionId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_quiz_answers_questionId` ON `quiz_answers` (`questionId`)")
+
+                // 4. Module F: Assignments & submissions tables
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `assignments` (
+                        `id` TEXT NOT NULL,
+                        `courseId` TEXT NOT NULL,
+                        `lessonId` TEXT,
+                        `title` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `dueAt` INTEGER,
+                        `maxScore` INTEGER NOT NULL,
+                        `isPublished` INTEGER NOT NULL,
+                        `createdByUserId` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `syncStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`courseId`) REFERENCES `courses`(`id`) ON UPDATE CASCADE ON DELETE CASCADE,
+                        FOREIGN KEY(`lessonId`) REFERENCES `lessons`(`id`) ON UPDATE CASCADE ON DELETE SET NULL
+                    )
+                """)
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_assignments_courseId_isPublished_dueAt` ON `assignments` (`courseId`, `isPublished`, `dueAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_assignments_lessonId` ON `assignments` (`lessonId`)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `assignment_submissions` (
+                        `id` TEXT NOT NULL,
+                        `assignmentId` TEXT NOT NULL,
+                        `courseId` TEXT NOT NULL,
+                        `userEmail` TEXT NOT NULL,
+                        `userId` TEXT,
+                        `submissionText` TEXT NOT NULL,
+                        `attachmentUrl` TEXT,
+                        `attachmentName` TEXT,
+                        `status` TEXT NOT NULL,
+                        `score` INTEGER,
+                        `feedback` TEXT,
+                        `gradedByUserId` TEXT,
+                        `submittedAt` INTEGER NOT NULL,
+                        `gradedAt` INTEGER,
+                        `updatedAt` INTEGER NOT NULL,
+                        `syncStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`assignmentId`) REFERENCES `assignments`(`id`) ON UPDATE CASCADE ON DELETE CASCADE,
+                        FOREIGN KEY(`courseId`) REFERENCES `courses`(`id`) ON UPDATE CASCADE ON DELETE CASCADE
+                    )
+                """)
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_assignment_submissions_assignmentId_userEmail_submittedAt` ON `assignment_submissions` (`assignmentId`, `userEmail`, `submittedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_assignment_submissions_courseId_status` ON `assignment_submissions` (`courseId`, `status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_assignment_submissions_userEmail` ON `assignment_submissions` (`userEmail`)")
+
+                // 5. Verify no rows lost and referential integrity holds
+                check(queryCount(db, "SELECT COUNT(*) FROM `courses`") == oldCoursesCount) {
+                    "MIGRATION_12_13 courses count mismatch"
+                }
+                check(queryCount(db, "SELECT COUNT(*) FROM `enrollments`") == oldEnrollmentsCount) {
+                    "MIGRATION_12_13 enrollments count mismatch"
+                }
+                check(queryCount(db, "SELECT COUNT(*) FROM `lesson_progress`") == oldProgressCount) {
+                    "MIGRATION_12_13 lesson_progress count mismatch"
+                }
+                check(queryCount(db, "SELECT COUNT(*) FROM `announcements`") == oldAnnouncementsCount) {
+                    "MIGRATION_12_13 announcements count mismatch"
+                }
+                db.query("PRAGMA foreign_key_check").use { cursor ->
+                    check(!cursor.moveToFirst()) {
+                        "MIGRATION_12_13 foreign_key_check failed for table=${cursor.getString(0)}"
+                    }
+                }
+            }
+        }
+
         private fun queryCount(db: SupportSQLiteDatabase, sql: String): Long {
             return db.query(sql).use { cursor ->
                 if (cursor.moveToFirst()) cursor.getLong(0) else 0L
@@ -763,7 +1074,8 @@ abstract class LearnHubDatabase : RoomDatabase() {
                         MIGRATION_8_9,
                         MIGRATION_9_10,
                         MIGRATION_10_11,
-                        MIGRATION_11_12
+                        MIGRATION_11_12,
+                        MIGRATION_12_13
                     )
                     .build()
 

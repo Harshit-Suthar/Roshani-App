@@ -36,4 +36,12 @@ interface QuizResultDao {
         ORDER BY attemptDate DESC
     """)
     fun getAllQuizResults(): Flow<List<QuizResultEntity>>
+
+    @Query("""
+        SELECT * FROM quiz_results
+        WHERE LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+        ORDER BY attemptDate DESC
+        LIMIT :limit
+    """)
+    fun observeRecentResultsForUser(userEmail: String, limit: Int = 10): Flow<List<QuizResultEntity>>
 }

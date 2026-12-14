@@ -30,5 +30,15 @@ data class CourseEntity(
 
     val archivedAt: Long? = null,
 
-    val syncSource: String = "LEGACY_LOCAL"
+    val syncSource: String = "LEGACY_LOCAL",
+
+    val status: String = "published",
+
+    val thumbnailUrl: String? = null,
+
+    val instructorId: String? = null,
+
+    val enrollmentType: String = "open",
+
+    val updatedAt: Long? = null
 )

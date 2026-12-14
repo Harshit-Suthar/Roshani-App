@@ -131,4 +131,98 @@ interface EnrollmentDao {
     suspend fun deleteEnrollmentsForCourse(
         courseId: String
     )
+
+    @Query("""
+        SELECT * FROM enrollments
+        WHERE LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+          AND courseId = :courseId
+        LIMIT 1
+    """)
+    suspend fun getEnrollmentOnce(userEmail: String, courseId: String): EnrollmentEntity?
+
+    @Query("""
+        SELECT * FROM enrollments
+        WHERE courseId = :courseId
+          AND (:status IS NULL OR status = :status)
+        ORDER BY enrolledAt DESC
+    """)
+    fun observeEnrollmentsForCourse(courseId: String, status: String? = null): Flow<List<EnrollmentEntity>>
+
+    @Query("""
+        SELECT * FROM enrollments
+        WHERE (:status IS NULL OR status = :status)
+        ORDER BY enrolledAt DESC
+        LIMIT :limit OFFSET :offset
+    """)
+    suspend fun getAllEnrollmentsPaged(
+        status: String? = null,
+        limit: Int = 50,
+        offset: Int = 0
+    ): List<EnrollmentEntity>
+
+    @Query("""
+        UPDATE enrollments
+        SET status = :status,
+            completedAt = CASE WHEN :status = 'completed' THEN COALESCE(completedAt, :updatedAt) ELSE completedAt END,
+            updatedAt = :updatedAt,
+            syncStatus = :syncStatus
+        WHERE LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+          AND courseId = :courseId
+    """)
+    suspend fun updateEnrollmentStatus(
+        userEmail: String,
+        courseId: String,
+        status: String,
+        updatedAt: Long = System.currentTimeMillis(),
+        syncStatus: String = "LOCAL_ONLY"
+    ): Int
+
+    @Query("""
+        UPDATE enrollments
+        SET lastLessonId = :lastLessonId,
+            lastAccessedAt = :accessedAt,
+            updatedAt = :accessedAt,
+            syncStatus = :syncStatus
+        WHERE LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+          AND courseId = :courseId
+    """)
+    suspend fun updateLastAccessedLesson(
+        userEmail: String,
+        courseId: String,
+        lastLessonId: String?,
+        accessedAt: Long = System.currentTimeMillis(),
+        syncStatus: String = "LOCAL_ONLY"
+    ): Int
+
+    @Query("""
+        UPDATE enrollments
+        SET progress = :newProgress,
+            status = CASE
+                WHEN :newProgress >= 1.0 AND status = 'active' THEN 'completed'
+                ELSE status
+            END,
+            completedAt = CASE
+                WHEN :newProgress >= 1.0 THEN COALESCE(completedAt, :updatedAt)
+                ELSE completedAt
+            END,
+            updatedAt = :updatedAt,
+            syncStatus = :syncStatus
+        WHERE LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+          AND courseId = :courseId
+    """)
+    suspend fun updateEnrollmentProgressV13(
+        userEmail: String,
+        courseId: String,
+        newProgress: Float,
+        updatedAt: Long = System.currentTimeMillis(),
+        syncStatus: String = "LOCAL_ONLY"
+    ): Int
+
+    @Query("""
+        SELECT * FROM enrollments
+        WHERE LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+          AND status IN ('active', 'completed')
+        ORDER BY COALESCE(lastAccessedAt, enrolledAt) DESC
+    """)
+    fun observeActiveEnrollmentsForUser(userEmail: String): Flow<List<EnrollmentEntity>>
 }

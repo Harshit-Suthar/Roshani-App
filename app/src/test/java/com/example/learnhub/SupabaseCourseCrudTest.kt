@@ -268,6 +268,82 @@ class SupabaseCourseCrudTest {
             coursesMap.remove(courseId)
             emitSnapshot()
         }
+
+        override suspend fun updateCourseMetadataV13(
+            courseId: String,
+            title: String,
+            instructor: String,
+            description: String,
+            duration: String,
+            category: String,
+            status: String,
+            thumbnailUrl: String?,
+            instructorId: String?,
+            enrollmentType: String,
+            updatedAt: Long
+        ) {
+            val existing = coursesMap[courseId] ?: return
+            coursesMap[courseId] = existing.copy(
+                title = title,
+                instructor = instructor,
+                description = description,
+                duration = duration,
+                category = category,
+                status = status,
+                thumbnailUrl = thumbnailUrl,
+                instructorId = instructorId,
+                enrollmentType = enrollmentType,
+                updatedAt = updatedAt
+            )
+            emitSnapshot()
+        }
+
+        override suspend fun updateCourseStatus(
+            courseId: String,
+            status: String,
+            updatedAt: Long
+        ) {
+            val existing = coursesMap[courseId] ?: return
+            coursesMap[courseId] = existing.copy(status = status, updatedAt = updatedAt)
+            emitSnapshot()
+        }
+
+        override fun observeCategories(publishedOnly: Boolean): Flow<List<String>> =
+            stateFlow.map { list ->
+                list.filter { !it.isArchived && (!publishedOnly || it.status == "published") }
+                    .map { it.category }
+                    .distinct()
+                    .sorted()
+            }
+
+        override suspend fun searchCoursesPaged(
+            query: String,
+            category: String?,
+            status: String?,
+            includeArchived: Boolean,
+            limit: Int,
+            offset: Int
+        ): List<CourseEntity> = coursesMap.values
+            .filter { c ->
+                (includeArchived || !c.isArchived) &&
+                    (status == null || c.status == status) &&
+                    (category == null || c.category.trim().equals(category.trim(), ignoreCase = true)) &&
+                    (query.isBlank() ||
+                        c.title.contains(query, ignoreCase = true) ||
+                        c.description.contains(query, ignoreCase = true) ||
+                        c.instructor.contains(query, ignoreCase = true) ||
+                        c.category.contains(query, ignoreCase = true))
+            }
+            .sortedWith(compareBy<CourseEntity> { it.isArchived }.thenBy { it.title })
+            .drop(offset)
+            .take(limit)
+
+        override suspend fun countCoursesMatching(
+            query: String,
+            category: String?,
+            status: String?,
+            includeArchived: Boolean
+        ): Int = searchCoursesPaged(query, category, status, includeArchived, Int.MAX_VALUE, 0).size
     }
 
     @Test

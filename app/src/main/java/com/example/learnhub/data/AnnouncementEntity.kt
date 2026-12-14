@@ -33,5 +33,19 @@ data class AnnouncementEntity(
 
     val date: Long = System.currentTimeMillis(),
 
-    val isRead: Boolean = false
+    val isRead: Boolean = false,
+
+    val targetAudience: String = "all",
+
+    val status: String = "published",
+
+    val createdByUserId: String? = null,
+
+    val publishedAt: Long? = null,
+
+    val updatedAt: Long? = null,
+
+    val remoteId: String? = null,
+
+    val syncStatus: String = "LOCAL_ONLY"
 )

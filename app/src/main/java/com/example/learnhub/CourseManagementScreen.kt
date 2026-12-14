@@ -16,6 +16,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.learnhub.data.CourseEntity
+import com.example.learnhub.lms.CourseStatus
+import com.example.learnhub.lms.EnrollmentType
 import com.example.learnhub.ui.theme.*
 
 @Composable
@@ -29,7 +31,12 @@ fun CourseManagementScreen(
     ) -> Unit,
     onArchiveCourse: (CourseEntity) -> Unit,
     onRestoreCourse: (CourseEntity) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onUpdateCourseMetadata: ((String, String, String, String, String, String, String, String?, String) -> Unit)? = null,
+    onOpenCurriculum: ((CourseEntity) -> Unit)? = null,
+    onOpenQuizzes: ((CourseEntity) -> Unit)? = null,
+    onOpenAssignments: ((CourseEntity) -> Unit)? = null,
+    onOpenEnrollments: ((CourseEntity) -> Unit)? = null
 ) {
 
     var showDialog by remember { mutableStateOf(false) }
@@ -40,11 +47,32 @@ fun CourseManagementScreen(
         mutableStateOf<CourseEntity?>(null)
     }
 
+    var searchQuery by remember { mutableStateOf("") }
+    var statusFilter by remember { mutableStateOf("all") }
+
     var title by remember { mutableStateOf("") }
     var instructor by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var duration by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf(CourseStatus.PUBLISHED) }
+    var thumbnailUrl by remember { mutableStateOf("") }
+    var enrollmentType by remember { mutableStateOf(EnrollmentType.OPEN) }
+
+    val filteredCourses = remember(courses, searchQuery, statusFilter) {
+        courses.filter { c ->
+            val matchesStatus = when (statusFilter) {
+                "all" -> true
+                "archived" -> c.isArchived
+                else -> !c.isArchived && c.status.equals(statusFilter, ignoreCase = true)
+            }
+            val matchesQuery = searchQuery.isBlank() ||
+                c.title.contains(searchQuery, ignoreCase = true) ||
+                c.instructor.contains(searchQuery, ignoreCase = true) ||
+                c.category.contains(searchQuery, ignoreCase = true)
+            matchesStatus && matchesQuery
+        }
+    }
 
     Scaffold(
         containerColor = AppBackground,
@@ -82,16 +110,38 @@ fun CourseManagementScreen(
         ) {
             LearnHubTopBar(
                 title = "Course Management",
-                subtitle = "${courses.size} courses in database",
+                subtitle = "${filteredCourses.size} of ${courses.size} courses",
                 onBack = onBack
             )
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                label = { Text("Search courses") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = learnHubTextFieldColors(),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(bottom = 12.dp)
+            ) {
+                listOf("all", CourseStatus.PUBLISHED, CourseStatus.DRAFT, "archived").forEach { st ->
+                    FilterChip(
+                        selected = statusFilter == st,
+                        onClick = { statusFilter = st },
+                        label = { Text(st.replaceFirstChar { it.uppercase() }) }
+                    )
+                }
+            }
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(bottom = 80.dp)
             ) {
-                if (courses.isEmpty()) {
+                if (filteredCourses.isEmpty()) {
                     item {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
@@ -110,7 +160,7 @@ fun CourseManagementScreen(
                 }
 
                 items(
-                    items = courses,
+                    items = filteredCourses,
                     key = { it.id },
                     contentType = { "managed_course" }
                 ) { course ->
@@ -200,6 +250,9 @@ fun CourseManagementScreen(
                                         description = course.description
                                         duration = course.duration
                                         category = course.category
+                                        status = course.status
+                                        thumbnailUrl = course.thumbnailUrl.orEmpty()
+                                        enrollmentType = course.enrollmentType
                                         showDialog = true
                                     },
                                     shape = RoundedCornerShape(10.dp),
@@ -234,6 +287,23 @@ fun CourseManagementScreen(
                                         )
                                     ) {
                                         Text("Archive", fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+
+                            if (onOpenCurriculum != null || onOpenQuizzes != null || onOpenAssignments != null || onOpenEnrollments != null) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    onOpenCurriculum?.let { cb ->
+                                        TextButton(onClick = { cb(course) }) { Text("Curriculum") }
+                                    }
+                                    onOpenQuizzes?.let { cb ->
+                                        TextButton(onClick = { cb(course) }) { Text("Quizzes") }
+                                    }
+                                    onOpenAssignments?.let { cb ->
+                                        TextButton(onClick = { cb(course) }) { Text("Tasks") }
+                                    }
+                                    onOpenEnrollments?.let { cb ->
+                                        TextButton(onClick = { cb(course) }) { Text("Learners") }
                                     }
                                 }
                             }
@@ -315,6 +385,36 @@ fun CourseManagementScreen(
                         colors = learnHubTextFieldColors(),
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    if (editingCourse != null && onUpdateCourseMetadata != null) {
+                        OutlinedTextField(
+                            value = thumbnailUrl,
+                            onValueChange = { thumbnailUrl = it },
+                            label = { Text("Thumbnail HTTPS URL (optional)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = learnHubTextFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CourseStatus.ALL.forEach { st ->
+                                FilterChip(
+                                    selected = status == st,
+                                    onClick = { status = st },
+                                    label = { Text(st.replaceFirstChar { it.uppercase() }) }
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            EnrollmentType.ALL.forEach { et ->
+                                FilterChip(
+                                    selected = enrollmentType == et,
+                                    onClick = { enrollmentType = et },
+                                    label = { Text(et.replace("_", " ").replaceFirstChar { it.uppercase() }) }
+                                )
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -336,6 +436,18 @@ fun CourseManagementScreen(
                                     description,
                                     duration,
                                     category
+                                )
+                            } else if (onUpdateCourseMetadata != null) {
+                                onUpdateCourseMetadata(
+                                    existingCourse.id,
+                                    title,
+                                    instructor,
+                                    description,
+                                    duration,
+                                    category,
+                                    status,
+                                    thumbnailUrl.ifBlank { null },
+                                    enrollmentType
                                 )
                             } else {
                                 onUpdateCourse(

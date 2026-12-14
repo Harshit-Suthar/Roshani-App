@@ -190,4 +190,90 @@ interface CourseDao {
         clearAnnouncementCourseIds(courseId)
         deleteCourseById(courseId)
     }
+
+    @Query("""
+        UPDATE courses
+        SET title = :title,
+            instructor = :instructor,
+            description = :description,
+            duration = :duration,
+            category = :category,
+            status = :status,
+            thumbnailUrl = :thumbnailUrl,
+            instructorId = :instructorId,
+            enrollmentType = :enrollmentType,
+            updatedAt = :updatedAt
+        WHERE id = :courseId
+    """)
+    suspend fun updateCourseMetadataV13(
+        courseId: String,
+        title: String,
+        instructor: String,
+        description: String,
+        duration: String,
+        category: String,
+        status: String,
+        thumbnailUrl: String?,
+        instructorId: String?,
+        enrollmentType: String,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("UPDATE courses SET status = :status, updatedAt = :updatedAt WHERE id = :courseId")
+    suspend fun updateCourseStatus(
+        courseId: String,
+        status: String,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("""
+        SELECT DISTINCT category FROM courses
+        WHERE isArchived = 0 AND (:publishedOnly = 0 OR status = 'published')
+        ORDER BY category ASC
+    """)
+    fun observeCategories(publishedOnly: Boolean = true): Flow<List<String>>
+
+    @Query("""
+        SELECT * FROM courses
+        WHERE (:includeArchived = 1 OR isArchived = 0)
+          AND (:status IS NULL OR status = :status)
+          AND (:category IS NULL OR LOWER(TRIM(category)) = LOWER(TRIM(:category)))
+          AND (
+              :query = ''
+              OR LOWER(title) LIKE '%' || LOWER(:query) || '%'
+              OR LOWER(description) LIKE '%' || LOWER(:query) || '%'
+              OR LOWER(instructor) LIKE '%' || LOWER(:query) || '%'
+              OR LOWER(category) LIKE '%' || LOWER(:query) || '%'
+          )
+        ORDER BY isArchived ASC, title ASC
+        LIMIT :limit OFFSET :offset
+    """)
+    suspend fun searchCoursesPaged(
+        query: String = "",
+        category: String? = null,
+        status: String? = null,
+        includeArchived: Boolean = false,
+        limit: Int = 20,
+        offset: Int = 0
+    ): List<CourseEntity>
+
+    @Query("""
+        SELECT COUNT(*) FROM courses
+        WHERE (:includeArchived = 1 OR isArchived = 0)
+          AND (:status IS NULL OR status = :status)
+          AND (:category IS NULL OR LOWER(TRIM(category)) = LOWER(TRIM(:category)))
+          AND (
+              :query = ''
+              OR LOWER(title) LIKE '%' || LOWER(:query) || '%'
+              OR LOWER(description) LIKE '%' || LOWER(:query) || '%'
+              OR LOWER(instructor) LIKE '%' || LOWER(:query) || '%'
+              OR LOWER(category) LIKE '%' || LOWER(:query) || '%'
+          )
+    """)
+    suspend fun countCoursesMatching(
+        query: String = "",
+        category: String? = null,
+        status: String? = null,
+        includeArchived: Boolean = false
+    ): Int
 }
