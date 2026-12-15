@@ -84,8 +84,14 @@ const VALID_ALERT_SEVERITIES = new Set(["INFO", "WARNING", "CRITICAL"]);
 async function resolveFacultyScope(
   adminClient: SupabaseClient,
   facultyUserId: string,
-): Promise<{ courseIds: Set<string>; writableCourseIds: Set<string>; batchIds: Set<string> }> {
+): Promise<{
+  courseIds: Set<string>;
+  reviewerCourseIds: Set<string>;
+  writableCourseIds: Set<string>;
+  batchIds: Set<string>;
+}> {
   const courseIds = new Set<string>();
+  const reviewerCourseIds = new Set<string>();
   const writableCourseIds = new Set<string>();
   const batchIds = new Set<string>();
 
@@ -108,13 +114,19 @@ async function resolveFacultyScope(
     .eq("is_active", true);
 
   for (const row of (assignments ?? []) as Array<{ course_id?: string; assignment_role?: string }>) {
-    if (row.course_id) {
-      courseIds.add(row.course_id);
-      const roleUpper = (row.assignment_role ?? "PRIMARY").toUpperCase();
-      if (WRITABLE_ASSIGNMENT_ROLES.has(roleUpper)) {
-        writableCourseIds.add(row.course_id);
-      }
+    if (!row.course_id) continue;
+    courseIds.add(row.course_id);
+    const roleUpper = (row.assignment_role ?? "PRIMARY").toUpperCase();
+    if (roleUpper === "REVIEWER") {
+      reviewerCourseIds.add(row.course_id);
+    } else if (WRITABLE_ASSIGNMENT_ROLES.has(roleUpper)) {
+      writableCourseIds.add(row.course_id);
     }
+  }
+
+  // Explicit active REVIEWER assignment always keeps that course read-only.
+  for (const revCourseId of reviewerCourseIds) {
+    writableCourseIds.delete(revCourseId);
   }
 
   const { data: memberships } = await adminClient
@@ -136,14 +148,17 @@ async function resolveFacultyScope(
     if (!b.id || !b.course_id) continue;
     if (batchIds.has(b.id)) {
       courseIds.add(b.course_id);
-      writableCourseIds.add(b.course_id);
+      // Batch membership must NEVER promote a REVIEWER-assigned course into writableCourseIds.
+      if (!reviewerCourseIds.has(b.course_id)) {
+        writableCourseIds.add(b.course_id);
+      }
     }
     if (courseIds.has(b.course_id)) {
       batchIds.add(b.id);
     }
   }
 
-  return { courseIds, writableCourseIds, batchIds };
+  return { courseIds, reviewerCourseIds, writableCourseIds, batchIds };
 }
 
 function cutoffIso(dateRangeDays: number | undefined, nowMs: number): string | null {

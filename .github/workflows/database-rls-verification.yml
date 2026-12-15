@@ -1,0 +1,160 @@
+name: Database Migrations & RLS Verification (Phase A2 Dual Path)
+
+on:
+  push:
+    branches:
+      - main
+      - "integration/**"
+      - "fix/**"
+      - "ci/**"
+      - "feat/**"
+      - "phase-**"
+    paths:
+      - "supabase/migrations/**"
+      - "supabase/tests/**"
+      - "supabase/config.toml"
+      - ".github/workflows/database-rls-verification.yml"
+  pull_request:
+    branches:
+      - main
+      - "integration/**"
+    paths:
+      - "supabase/migrations/**"
+      - "supabase/tests/**"
+      - "supabase/config.toml"
+      - ".github/workflows/database-rls-verification.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: db-rls-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  path-a-fresh-replay:
+    name: Path A - Fresh Baseline Replay & RLS (Ephemeral Runner)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install PostgreSQL client tools on temporary runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client
+
+      - name: Setup Supabase CLI on temporary runner
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Start ephemeral Supabase stack (without auto-running migrations)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/migrations_backup
+          mv supabase/migrations/*.sql /tmp/migrations_backup/
+          supabase start -x studio,realtime,storage-api,imgproxy,inbucket,postgrest,edge-runtime,logflare,vector,supavisor
+          mv /tmp/migrations_backup/*.sql supabase/migrations/
+
+      - name: Replay Path A (Fresh Phase 1 -> Phase 2 -> Phase 3 -> Phase 4)
+        run: |
+          set -euo pipefail
+          DB_CONN="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/fixtures/phase1_fresh_baseline.sql
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261211000001_phase2_auth_security.sql
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261211000002_phase2_security_hardening.sql
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261214000001_phase3_core_learning.sql
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261215000001_phase4_admin_faculty.sql
+
+      - name: Verify Path A RLS, Policies, Trigger, and Authz
+        run: |
+          set -euo pipefail
+          DB_CONN="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+
+          echo "Running Phase 3 RLS verification..."
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase3_rls_verification.sql 2>&1 | tee path_a_p3.log
+          grep -q "ALL PHASE 3 BEHAVIORAL RLS CHECKS PASSED" path_a_p3.log
+
+          echo "Running Phase 4 RLS verification..."
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase4_rls_verification.sql 2>&1 | tee path_a_p4.log
+          grep -q "ALL PHASE 4 BEHAVIORAL RLS CHECKS PASSED" path_a_p4.log
+
+          echo "Running Phase A2 Authz/Policy/Trigger verification..."
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase_a2_upgrade_and_authz_verification.sql 2>&1 | tee path_a_a2.log
+          grep -q "ALL PHASE A2 AUTHORIZATION, POLICY & TRIGGER CHECKS PASSED" path_a_a2.log
+
+      - name: Stop ephemeral Supabase stack
+        if: always()
+        run: |
+          if command -v supabase >/dev/null 2>&1; then
+            supabase stop --no-backup || true
+          fi
+
+  path-b-legacy-upgrade:
+    name: Path B - Legacy Phase 1+2 Upgrade Replay & RLS (Ephemeral Runner)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install PostgreSQL client tools on temporary runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client
+
+      - name: Setup Supabase CLI on temporary runner
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Start ephemeral Supabase stack (without auto-running migrations)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/migrations_backup
+          mv supabase/migrations/*.sql /tmp/migrations_backup/
+          supabase start -x studio,realtime,storage-api,imgproxy,inbucket,postgrest,edge-runtime,logflare,vector,supavisor
+          mv /tmp/migrations_backup/*.sql supabase/migrations/
+
+      - name: Replay Path B (Legacy Phase 1 -> Phase 2 -> Seed Legacy Data -> Phase 3 -> Phase 4 -> Re-run Idempotency)
+        run: |
+          set -euo pipefail
+          DB_CONN="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/fixtures/phase1_legacy_prod_baseline.sql
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261211000001_phase2_auth_security.sql
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261211000002_phase2_security_hardening.sql
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/fixtures/phase1_legacy_seed.sql
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261214000001_phase3_core_learning.sql
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261215000001_phase4_admin_faculty.sql
+          # Idempotency check: re-run Phase 3 and Phase 4 migrations cleanly
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261214000001_phase3_core_learning.sql
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261215000001_phase4_admin_faculty.sql
+
+      - name: Verify Path B Legacy Preservation, RLS, Policies, Trigger, and Authz
+        run: |
+          set -euo pipefail
+          DB_CONN="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+
+          echo "Running Phase A2 legacy data preservation verification..."
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase_a2_legacy_preservation_verification.sql 2>&1 | tee path_b_legacy.log
+          grep -q "ALL PHASE A2 LEGACY DATA PRESERVATION CHECKS PASSED" path_b_legacy.log
+
+          echo "Running Phase 3 RLS verification..."
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase3_rls_verification.sql 2>&1 | tee path_b_p3.log
+          grep -q "ALL PHASE 3 BEHAVIORAL RLS CHECKS PASSED" path_b_p3.log
+
+          echo "Running Phase 4 RLS verification..."
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase4_rls_verification.sql 2>&1 | tee path_b_p4.log
+          grep -q "ALL PHASE 4 BEHAVIORAL RLS CHECKS PASSED" path_b_p4.log
+
+          echo "Running Phase A2 Authz/Policy/Trigger verification..."
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase_a2_upgrade_and_authz_verification.sql 2>&1 | tee path_b_a2.log
+          grep -q "ALL PHASE A2 AUTHORIZATION, POLICY & TRIGGER CHECKS PASSED" path_b_a2.log
+
+      - name: Stop ephemeral Supabase stack
+        if: always()
+        run: |
+          if command -v supabase >/dev/null 2>&1; then
+            supabase stop --no-backup || true
+          fi

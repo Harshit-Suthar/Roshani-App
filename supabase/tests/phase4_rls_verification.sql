@@ -99,7 +99,10 @@ BEGIN
         (v_stu_1,    'P4 Stu 1',            'Student', 'ACTIVE'),
         (v_fac_susp, 'P4 Suspended Fac',    'Faculty', 'SUSPENDED'),
         (v_fac_rev,  'P4 Reviewer Fac',     'Faculty', 'ACTIVE')
-    ON CONFLICT (id) DO NOTHING;
+    ON CONFLICT (id) DO UPDATE SET
+        full_name = EXCLUDED.full_name,
+        role = EXCLUDED.role,
+        account_status = EXCLUDED.account_status;
 
     INSERT INTO public.courses (id, title, instructor, description, duration, category, status, instructor_id)
     VALUES
@@ -233,6 +236,34 @@ BEGIN
     UPDATE public.courses SET title = 'Reviewer Tamper' WHERE id = v_course_a;
     GET DIAGNOSTICS v_cnt = ROW_COUNT;
     ASSERT v_cnt = 0, 'FAIL: REVIEWER must not update assigned course';
+
+    -- Phase A2: Even if REVIEWER is also a FACULTY member in a batch for Course A, must stay read-only
+    RESET role;
+    PERFORM set_config('request.jwt.claims', '', true);
+    INSERT INTO public.batch_memberships (batch_id, user_id, member_role, is_active)
+    VALUES (v_batch_a, v_fac_rev, 'FACULTY', true)
+    ON CONFLICT (batch_id, user_id) DO UPDATE SET member_role = 'FACULTY', is_active = true;
+    PERFORM set_config('role', 'authenticated', true);
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', v_fac_rev, 'role', 'authenticated')::TEXT, true);
+    UPDATE public.courses SET title = 'Reviewer Batch Escalation' WHERE id = v_course_a;
+    GET DIAGNOSTICS v_cnt = ROW_COUNT;
+    ASSERT v_cnt = 0, 'FAIL: REVIEWER with batch membership must not update assigned course';
+
+    -- Phase A2: CO_INSTRUCTOR can update course title but CANNOT reassign instructor_id
+    RESET role;
+    PERFORM set_config('request.jwt.claims', '', true);
+    INSERT INTO public.faculty_course_assignments (faculty_user_id, course_id, assignment_role, is_active)
+    VALUES (v_fac_b, v_course_a, 'CO_INSTRUCTOR', true)
+    ON CONFLICT (faculty_user_id, course_id) DO UPDATE SET assignment_role = 'CO_INSTRUCTOR', is_active = true;
+    PERFORM set_config('role', 'authenticated', true);
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', v_fac_b, 'role', 'authenticated')::TEXT, true);
+    v_blocked := false;
+    BEGIN
+        UPDATE public.courses SET instructor_id = v_fac_b WHERE id = v_course_a;
+    EXCEPTION WHEN insufficient_privilege THEN
+        v_blocked := true;
+    END;
+    ASSERT v_blocked, 'FAIL: CO_INSTRUCTOR must not reassign courses.instructor_id';
 
     -- Requirement F: Student 1 can SELECT own batch v_batch_a, cannot SELECT unassigned v_batch_b, and cannot read audit logs
     PERFORM set_config('request.jwt.claims', json_build_object('sub', v_stu_1, 'role', 'authenticated')::TEXT, true);

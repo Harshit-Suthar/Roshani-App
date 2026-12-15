@@ -121,7 +121,9 @@ BEGIN
         (v_fac_b, 'P3 Fac B', 'Faculty'),
         (v_stu_1, 'P3 Stu 1', 'Student'),
         (v_stu_2, 'P3 Stu 2', 'Student')
-    ON CONFLICT (id) DO NOTHING;
+    ON CONFLICT (id) DO UPDATE SET
+        full_name = EXCLUDED.full_name,
+        role = EXCLUDED.role;
 
     INSERT INTO public.courses (id, title, instructor, description, duration, category, status, instructor_id, enrollment_type)
     VALUES (v_course, 'RLS Test Course', 'Fac A', 'Test course', '4 Weeks', 'Security', 'published', v_fac_a, 'approval_required');

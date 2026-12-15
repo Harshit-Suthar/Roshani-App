@@ -467,7 +467,8 @@ GRANT EXECUTE ON FUNCTION public.is_assigned_to_course(UUID) TO authenticated, s
 
 -- Align Phase 3 can_manage_course() with active status & writable faculty assignments.
 -- REVIEWER role in faculty_course_assignments is strictly read-only and MUST NOT gain write,
--- quiz answer-key (get_quiz_for_staff), or grading (grade_assignment_submission) access.
+-- quiz answer-key (get_quiz_for_staff), or grading (grade_assignment_submission) access —
+-- even if the same faculty member is also present in a batch for that course.
 CREATE OR REPLACE FUNCTION public.can_manage_course(p_course_id UUID)
 RETURNS BOOLEAN
 LANGUAGE sql
@@ -478,6 +479,14 @@ AS $$
     SELECT public.is_admin()
         OR (
             public.is_faculty_or_instructor()
+            AND NOT EXISTS (
+                SELECT 1
+                FROM public.faculty_course_assignments fca_rev
+                WHERE fca_rev.faculty_user_id = (SELECT auth.uid())
+                  AND fca_rev.course_id = p_course_id
+                  AND fca_rev.is_active = true
+                  AND fca_rev.assignment_role = 'REVIEWER'
+            )
             AND (
                 EXISTS (
                     SELECT 1
@@ -704,6 +713,20 @@ CREATE POLICY "announcement_oversight_admin_all"
     USING (public.is_admin())
     WITH CHECK (public.is_admin());
 
+-- Scoped Faculty announcement read policy (allows REVIEWER & assigned faculty to read published course announcements)
+DROP POLICY IF EXISTS "announcements_faculty_assigned_select" ON public.announcements;
+CREATE POLICY "announcements_faculty_assigned_select"
+    ON public.announcements
+    FOR SELECT
+    TO authenticated
+    USING (
+        public.is_faculty_or_instructor()
+        AND course_id IS NOT NULL
+        AND target_audience = 'course'
+        AND status = 'published'
+        AND public.is_assigned_to_course(course_id)
+    );
+
 -- Scoped Faculty announcement rights on public.announcements (cannot publish GLOBAL/ROLE; REVIEWER is read-only)
 DROP POLICY IF EXISTS "announcements_faculty_scoped_insert" ON public.announcements;
 CREATE POLICY "announcements_faculty_scoped_insert"
@@ -882,6 +905,43 @@ CREATE POLICY "courses_insert_staff"
             AND instructor_id = (SELECT auth.uid())
         )
     );
+
+-- Prevent non-admin / non-service_role callers (including CO_INSTRUCTOR) from reassigning course ownership
+CREATE OR REPLACE FUNCTION public.prevent_unauthorized_course_owner_change()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+    caller_role TEXT;
+    is_direct_dba_session BOOLEAN;
+BEGIN
+    IF NEW.instructor_id IS DISTINCT FROM OLD.instructor_id THEN
+        caller_role := COALESCE(auth.role(), '');
+        is_direct_dba_session := (
+            current_user IN ('postgres', 'supabase_admin')
+            AND caller_role = ''
+            AND COALESCE(pg_catalog.current_setting('request.jwt.claims', true), '') = ''
+        );
+        IF caller_role <> 'service_role'
+           AND NOT is_direct_dba_session
+           AND NOT public.is_admin() THEN
+            RAISE EXCEPTION 'Only administrators can reassign course ownership (instructor_id).'
+                USING ERRCODE = '42501';
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.prevent_unauthorized_course_owner_change() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_prevent_unauthorized_course_owner_change ON public.courses;
+CREATE TRIGGER trg_prevent_unauthorized_course_owner_change
+    BEFORE UPDATE ON public.courses
+    FOR EACH ROW
+    EXECUTE FUNCTION public.prevent_unauthorized_course_owner_change();
 
 DROP POLICY IF EXISTS "courses_update_owner_or_admin" ON public.courses;
 CREATE POLICY "courses_update_owner_or_admin"

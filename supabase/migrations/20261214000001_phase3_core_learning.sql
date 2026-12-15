@@ -41,6 +41,22 @@ $$;
 REVOKE ALL ON FUNCTION public.is_staff() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.is_staff() TO authenticated, service_role;
 
+-- Tighten Phase 1 signup trigger function privileges (prevents anon/authenticated RPC execution)
+-- Trigger execution on auth.users (owned by supabase_auth_admin / postgres) is unaffected.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public'
+          AND p.proname = 'handle_new_user'
+          AND p.pronargs = 0
+    ) THEN
+        REVOKE ALL ON FUNCTION public.handle_new_user() FROM PUBLIC, anon, authenticated;
+    END IF;
+END $$;
+
 -- ---------------------------------------------------------------------------
 -- 1. Module A: Extend public.courses with status, thumbnail, owner, enrollment_type
 -- ---------------------------------------------------------------------------
@@ -149,6 +165,7 @@ DROP POLICY IF EXISTS "courses_update_owner_or_admin" ON public.courses;
 DROP POLICY IF EXISTS "courses_delete_owner_or_admin" ON public.courses;
 DROP POLICY IF EXISTS "Anyone can view courses" ON public.courses;
 DROP POLICY IF EXISTS "Authenticated users can view courses" ON public.courses;
+DROP POLICY IF EXISTS "Authenticated users view courses" ON public.courses;
 DROP POLICY IF EXISTS "Admins manage courses" ON public.courses;
 
 CREATE POLICY "courses_select_accessible"
@@ -502,7 +519,94 @@ CREATE POLICY "resources_manage_owner_or_admin"
 
 -- ---------------------------------------------------------------------------
 -- 4. Module D: Student Lesson Progress (strict owner isolation)
+--    Data-preserving upgrade: if legacy Phase 1 public.lesson_progress exists
+--    with integer lesson_id, preserve it intact as public.lesson_progress_legacy_v1
+--    (never cast integer lesson IDs to UUIDs), lock down its RLS/grants, and create
+--    the canonical Phase 3 UUID-based public.lesson_progress table.
 -- ---------------------------------------------------------------------------
+DO $$
+DECLARE
+    v_lesson_id_udt TEXT;
+    v_has_legacy_table BOOLEAN;
+BEGIN
+    SELECT c.udt_name
+    INTO v_lesson_id_udt
+    FROM information_schema.columns c
+    WHERE c.table_schema = 'public'
+      AND c.table_name = 'lesson_progress'
+      AND c.column_name = 'lesson_id';
+
+    SELECT EXISTS (
+        SELECT 1
+        FROM information_schema.tables t
+        WHERE t.table_schema = 'public'
+          AND t.table_name = 'lesson_progress_legacy_v1'
+    ) INTO v_has_legacy_table;
+
+    IF v_lesson_id_udt IN ('int2', 'int4', 'int8') THEN
+        IF v_has_legacy_table THEN
+            RAISE EXCEPTION 'Cannot migrate public.lesson_progress: legacy integer schema still exists alongside public.lesson_progress_legacy_v1. Manual reconciliation required.'
+                USING ERRCODE = '55000';
+        END IF;
+
+        -- Preserve table, all rows, columns, constraints, and triggers intact.
+        ALTER TABLE public.lesson_progress RENAME TO lesson_progress_legacy_v1;
+
+        -- Rename legacy constraints/indexes so canonical names remain free for Phase 3 table.
+        IF EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conrelid = 'public.lesson_progress_legacy_v1'::regclass
+              AND conname = 'lesson_progress_pkey'
+        ) THEN
+            ALTER TABLE public.lesson_progress_legacy_v1
+                RENAME CONSTRAINT lesson_progress_pkey TO lesson_progress_legacy_v1_pkey;
+        END IF;
+        IF EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conrelid = 'public.lesson_progress_legacy_v1'::regclass
+              AND conname = 'lesson_progress_user_id_course_id_lesson_id_key'
+        ) THEN
+            ALTER TABLE public.lesson_progress_legacy_v1
+                RENAME CONSTRAINT lesson_progress_user_id_course_id_lesson_id_key TO lesson_progress_legacy_v1_user_course_lesson_key;
+        END IF;
+        IF EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conrelid = 'public.lesson_progress_legacy_v1'::regclass
+              AND conname = 'lesson_progress_course_id_fkey'
+        ) THEN
+            ALTER TABLE public.lesson_progress_legacy_v1
+                RENAME CONSTRAINT lesson_progress_course_id_fkey TO lesson_progress_legacy_v1_course_id_fkey;
+        END IF;
+        IF EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conrelid = 'public.lesson_progress_legacy_v1'::regclass
+              AND conname = 'lesson_progress_user_id_fkey'
+        ) THEN
+            ALTER TABLE public.lesson_progress_legacy_v1
+                RENAME CONSTRAINT lesson_progress_user_id_fkey TO lesson_progress_legacy_v1_user_id_fkey;
+        END IF;
+
+        -- Restrict legacy archive: remove all legacy broad RLS policies & revoke client writes/anon access.
+        ALTER TABLE public.lesson_progress_legacy_v1 ENABLE ROW LEVEL SECURITY;
+        REVOKE ALL ON TABLE public.lesson_progress_legacy_v1 FROM PUBLIC, anon, authenticated;
+        GRANT SELECT ON TABLE public.lesson_progress_legacy_v1 TO authenticated;
+        GRANT ALL ON TABLE public.lesson_progress_legacy_v1 TO service_role;
+
+        DROP POLICY IF EXISTS "Admins manage lesson progress" ON public.lesson_progress_legacy_v1;
+        DROP POLICY IF EXISTS "Users create own lesson progress" ON public.lesson_progress_legacy_v1;
+        DROP POLICY IF EXISTS "Users delete own lesson progress" ON public.lesson_progress_legacy_v1;
+        DROP POLICY IF EXISTS "Users update own lesson progress" ON public.lesson_progress_legacy_v1;
+        DROP POLICY IF EXISTS "Users view own lesson progress" ON public.lesson_progress_legacy_v1;
+        DROP POLICY IF EXISTS "lesson_progress_legacy_v1_admin_select" ON public.lesson_progress_legacy_v1;
+
+        CREATE POLICY "lesson_progress_legacy_v1_admin_select"
+            ON public.lesson_progress_legacy_v1
+            FOR SELECT
+            TO authenticated
+            USING (public.is_admin());
+    END IF;
+END $$;
+
 CREATE TABLE IF NOT EXISTS public.lesson_progress (
     user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
     course_id UUID NOT NULL REFERENCES public.courses(id) ON DELETE CASCADE,
@@ -527,6 +631,11 @@ REVOKE ALL ON TABLE public.lesson_progress FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.lesson_progress TO authenticated;
 GRANT ALL ON TABLE public.lesson_progress TO service_role;
 
+DROP POLICY IF EXISTS "Admins manage lesson progress" ON public.lesson_progress;
+DROP POLICY IF EXISTS "Users create own lesson progress" ON public.lesson_progress;
+DROP POLICY IF EXISTS "Users delete own lesson progress" ON public.lesson_progress;
+DROP POLICY IF EXISTS "Users update own lesson progress" ON public.lesson_progress;
+DROP POLICY IF EXISTS "Users view own lesson progress" ON public.lesson_progress;
 DROP POLICY IF EXISTS "lesson_progress_select_own_or_manager" ON public.lesson_progress;
 DROP POLICY IF EXISTS "lesson_progress_write_own" ON public.lesson_progress;
 
@@ -1099,19 +1208,97 @@ GRANT EXECUTE ON FUNCTION public.grade_assignment_submission(UUID, INTEGER, TEXT
 
 -- ---------------------------------------------------------------------------
 -- 7. Module G: Announcements (Global & Course-Scoped)
+--    Explicitly upgrades legacy Phase 1 public.announcements in-place without
+--    discarding existing rows, columns, IDs, or timestamps.
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.announcements (
     id UUID PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
     course_id UUID NULL REFERENCES public.courses(id) ON DELETE SET NULL,
     title TEXT NOT NULL,
     message TEXT NOT NULL,
-    target_audience TEXT NOT NULL DEFAULT 'all' CHECK (target_audience IN ('all', 'students', 'faculty', 'course')),
-    status TEXT NOT NULL DEFAULT 'published' CHECK (status IN ('draft', 'published')),
+    target_audience TEXT NOT NULL DEFAULT 'all',
+    status TEXT NOT NULL DEFAULT 'published',
     created_by UUID NULL REFERENCES public.profiles(id) ON DELETE SET NULL,
     published_at TIMESTAMPTZ NULL DEFAULT pg_catalog.now(),
     created_at TIMESTAMPTZ NOT NULL DEFAULT pg_catalog.now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT pg_catalog.now()
 );
+
+DO $$
+DECLARE
+    v_had_target_audience BOOLEAN;
+    v_had_published_at BOOLEAN;
+    v_had_updated_at BOOLEAN;
+BEGIN
+    SELECT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'announcements' AND column_name = 'target_audience'
+    ) INTO v_had_target_audience;
+
+    SELECT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'announcements' AND column_name = 'published_at'
+    ) INTO v_had_published_at;
+
+    SELECT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'announcements' AND column_name = 'updated_at'
+    ) INTO v_had_updated_at;
+
+    ALTER TABLE public.announcements
+        ADD COLUMN IF NOT EXISTS course_id UUID NULL REFERENCES public.courses(id) ON DELETE SET NULL,
+        ADD COLUMN IF NOT EXISTS title TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS message TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS target_audience TEXT NOT NULL DEFAULT 'all',
+        ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'published',
+        ADD COLUMN IF NOT EXISTS created_by UUID NULL REFERENCES public.profiles(id) ON DELETE SET NULL,
+        ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ NULL,
+        ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT pg_catalog.now(),
+        ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NULL;
+
+    -- One-time legacy backfill when upgrading Phase 1 announcements:
+    -- preserve course-scoped legacy rows as target_audience = 'course' and
+    -- align published_at / updated_at with original created_at.
+    IF NOT v_had_target_audience THEN
+        UPDATE public.announcements
+        SET target_audience = 'course'
+        WHERE course_id IS NOT NULL;
+    END IF;
+
+    IF NOT v_had_published_at THEN
+        UPDATE public.announcements
+        SET published_at = COALESCE(created_at, pg_catalog.now())
+        WHERE published_at IS NULL
+          AND status = 'published';
+    END IF;
+
+    IF NOT v_had_updated_at THEN
+        UPDATE public.announcements
+        SET updated_at = COALESCE(created_at, pg_catalog.now())
+        WHERE updated_at IS NULL;
+    END IF;
+
+    UPDATE public.announcements
+    SET updated_at = COALESCE(created_at, pg_catalog.now())
+    WHERE updated_at IS NULL;
+
+    ALTER TABLE public.announcements
+        ALTER COLUMN published_at SET DEFAULT pg_catalog.now(),
+        ALTER COLUMN updated_at SET DEFAULT pg_catalog.now(),
+        ALTER COLUMN updated_at SET NOT NULL;
+END $$;
+
+ALTER TABLE public.announcements
+    DROP CONSTRAINT IF EXISTS announcements_target_audience_check;
+ALTER TABLE public.announcements
+    ADD CONSTRAINT announcements_target_audience_check
+    CHECK (target_audience IN ('all', 'students', 'faculty', 'course'));
+
+ALTER TABLE public.announcements
+    DROP CONSTRAINT IF EXISTS announcements_status_check;
+ALTER TABLE public.announcements
+    ADD CONSTRAINT announcements_status_check
+    CHECK (status IN ('draft', 'published'));
 
 CREATE INDEX IF NOT EXISTS idx_announcements_course_status ON public.announcements (course_id, status, published_at DESC);
 CREATE INDEX IF NOT EXISTS idx_announcements_audience_status ON public.announcements (target_audience, status, published_at DESC);
@@ -1126,6 +1313,8 @@ REVOKE ALL ON TABLE public.announcements FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.announcements TO authenticated;
 GRANT ALL ON TABLE public.announcements TO service_role;
 
+DROP POLICY IF EXISTS "Admins manage announcements" ON public.announcements;
+DROP POLICY IF EXISTS "Authenticated users view announcements" ON public.announcements;
 DROP POLICY IF EXISTS "announcements_select_targeted" ON public.announcements;
 DROP POLICY IF EXISTS "announcements_insert_authorized" ON public.announcements;
 DROP POLICY IF EXISTS "announcements_update_authorized" ON public.announcements;

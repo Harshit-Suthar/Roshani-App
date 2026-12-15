@@ -1391,3 +1391,183 @@ Deno.test("Additional security regression coverage: delete_announcement, course-
     assertEquals((await dirErrRes.json()).error.code, "AUTH_DIRECTORY_UNAVAILABLE");
   }
 });
+
+Deno.test("Phase A2: resolveFacultyScope prevents REVIEWER batch escalation and enforces active PRIMARY/CO_INSTRUCTOR/inactive/cross-scope rules", async () => {
+  const env = createTestEnv();
+  const CO_INSTRUCTOR_ID = "77777777-7777-4000-8000-000000000001";
+  const INACTIVE_FAC_ID = "77777777-7777-4000-8000-000000000002";
+
+  const { client, tables } = createPhase4MockClient();
+  // Add mock tokens for co-instructor and inactive faculty via helper profiles
+  // Use REVIEWER_ID for reviewer tests (already mapped to token-reviewer)
+  tables.profiles.push(
+    { id: REVIEWER_ID, full_name: "Reviewer Batch Fac", phone: "", bio: "", role: "Faculty", account_status: "ACTIVE", created_at: "2026-12-01T00:00:00Z" },
+    { id: CO_INSTRUCTOR_ID, full_name: "Co Instructor", phone: "", bio: "", role: "Faculty", account_status: "ACTIVE", created_at: "2026-12-01T00:00:00Z" },
+    { id: INACTIVE_FAC_ID, full_name: "Inactive Fac", phone: "", bio: "", role: "Faculty", account_status: "ACTIVE", created_at: "2026-12-01T00:00:00Z" },
+  );
+
+  // 1 & 2. REVIEWER assigned directly to COURSE_A_ID AND ALSO present in BATCH_A_ID (course A) as FACULTY
+  tables.faculty_course_assignments.push(
+    {
+      id: "fca-rev-a",
+      faculty_user_id: REVIEWER_ID,
+      course_id: COURSE_A_ID,
+      assignment_role: "REVIEWER",
+      is_active: true,
+      assigned_at: "2026-12-01T00:00:00Z",
+    },
+    // Inactive assignment on COURSE_B_ID must NOT grant access
+    {
+      id: "fca-rev-b-inactive",
+      faculty_user_id: REVIEWER_ID,
+      course_id: COURSE_B_ID,
+      assignment_role: "PRIMARY",
+      is_active: false,
+      assigned_at: "2026-12-01T00:00:00Z",
+    },
+    // Active CO_INSTRUCTOR assignment on COURSE_A_ID (re-use Faculty B's token for co-instructor verification on Course A)
+    {
+      id: "fca-co-b-on-a",
+      faculty_user_id: FACULTY_B_ID,
+      course_id: COURSE_A_ID,
+      assignment_role: "CO_INSTRUCTOR",
+      is_active: true,
+      assigned_at: "2026-12-01T00:00:00Z",
+    },
+  );
+  tables.batch_memberships.push({
+    id: "bm-rev-batch-a",
+    batch_id: BATCH_A_ID,
+    user_id: REVIEWER_ID,
+    member_role: "FACULTY",
+    is_active: true,
+    joined_at: "2026-12-01T00:00:00Z",
+  });
+  tables.announcements = [
+    {
+      id: ANN_FAC_A_ID,
+      title: "Course A Published",
+      message: "Visible to reviewer",
+      course_id: COURSE_A_ID,
+      target_audience: "course",
+      status: "published",
+      created_by: FACULTY_A_ID,
+      created_at: "2026-12-05T00:00:00Z",
+    },
+    {
+      id: ANN_FAC_B_ID,
+      title: "Course B Published",
+      message: "Forbidden for reviewer",
+      course_id: COURSE_B_ID,
+      target_audience: "course",
+      status: "published",
+      created_by: FACULTY_B_ID,
+      created_at: "2026-12-05T00:00:00Z",
+    },
+  ];
+
+  // 3. REVIEWER + batch membership MUST still be denied announcement write (save_announcement)
+  const revWriteAnn = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "save_announcement",
+      title: "Escalation Attempt",
+      message: "Must be rejected even with batch membership",
+      courseId: COURSE_A_ID,
+      batchId: BATCH_A_ID,
+      audienceScope: "BATCH",
+    }, "token-reviewer"),
+    { adminClient: client, env },
+  );
+  assertEquals(revWriteAnn.status, 403);
+  assertEquals((await revWriteAnn.json()).error.code, "FORBIDDEN_COURSE_SCOPE");
+
+  // 3b. REVIEWER + batch membership MUST still be denied alert creation on COURSE_A_ID
+  const revWriteAlert = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "create_alert",
+      title: "Alert Escalation",
+      message: "Must fail",
+      alertType: "COURSE",
+      severity: "INFO",
+      courseId: COURSE_A_ID,
+      batchId: BATCH_A_ID,
+    }, "token-reviewer"),
+    { adminClient: client, env },
+  );
+  assertEquals(revWriteAlert.status, 403);
+
+  // 4. REVIEWER CAN read permitted Course A data (dashboard_metrics, list_announcements, list_students)
+  const revDash = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", { action: "dashboard_metrics" }, "token-reviewer"),
+    { adminClient: client, env },
+  );
+  assertEquals(revDash.status, 200);
+  // Only COURSE_A_ID (inactive PRIMARY on COURSE_B_ID MUST NOT be counted!)
+  assertEquals((await revDash.json()).metrics.assignedCoursesCount, 1);
+
+  const revAnns = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", { action: "list_announcements" }, "token-reviewer"),
+    { adminClient: client, env },
+  );
+  assertEquals(revAnns.status, 200);
+  const revAnnIds = ((await revAnns.json()).items as Array<{ id: string }>).map((i) => i.id);
+  assertEquals(revAnnIds, [ANN_FAC_A_ID]);
+
+  // 5. Active PRIMARY faculty (Faculty A) CAN write to Course A
+  const primaryWrite = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "save_announcement",
+      title: "Primary Post",
+      message: "Allowed for primary",
+      courseId: COURSE_A_ID,
+      audienceScope: "COURSE",
+    }, "token-faculty-a"),
+    { adminClient: client, env },
+  );
+  assertEquals(primaryWrite.status, 200);
+
+  // 6. Active CO_INSTRUCTOR (Faculty B assigned as CO_INSTRUCTOR on Course A) CAN write to Course A
+  const coInstWrite = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "save_announcement",
+      title: "Co-Instructor Post",
+      message: "Allowed for active co-instructor",
+      courseId: COURSE_A_ID,
+      audienceScope: "COURSE",
+    }, "token-faculty-b"),
+    { adminClient: client, env },
+  );
+  assertEquals(coInstWrite.status, 200);
+
+  // 7 & 8. Inactive assignment on Course B MUST NOT grant REVIEWER read or write access (cross-scope denied)
+  const revCrossScopeStudents = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "list_students",
+      courseId: COURSE_B_ID,
+    }, "token-reviewer"),
+    { adminClient: client, env },
+  );
+  assertEquals(revCrossScopeStudents.status, 403);
+
+  const revCrossScopeWrite = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "save_announcement",
+      title: "Inactive Primary Write",
+      message: "Must fail",
+      courseId: COURSE_B_ID,
+      audienceScope: "COURSE",
+    }, "token-reviewer"),
+    { adminClient: client, env },
+  );
+  assertEquals(revCrossScopeWrite.status, 403);
+
+  // 8b. Primary Faculty A CANNOT access Course B (cross-scope denied)
+  const facACrossScope = await handleAdminManagement(
+    postJson("https://example.supabase.co/functions/v1/admin-management", {
+      action: "list_students",
+      courseId: COURSE_B_ID,
+    }, "token-faculty-a"),
+    { adminClient: client, env },
+  );
+  assertEquals(facACrossScope.status, 403);
+});
