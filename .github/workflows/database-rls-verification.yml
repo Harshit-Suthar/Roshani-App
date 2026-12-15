@@ -1,0 +1,144 @@
+name: Database Migrations & RLS Verification
+
+on:
+  push:
+    branches:
+      - main
+      - "integration/**"
+      - "fix/**"
+      - "ci/**"
+      - "feat/**"
+    paths:
+      - "supabase/migrations/**"
+      - "supabase/tests/**"
+      - "supabase/config.toml"
+      - ".github/workflows/database-rls-verification.yml"
+  pull_request:
+    branches:
+      - main
+      - "integration/**"
+    paths:
+      - "supabase/migrations/**"
+      - "supabase/tests/**"
+      - "supabase/config.toml"
+      - ".github/workflows/database-rls-verification.yml"
+  workflow_dispatch:
+    inputs:
+      target_mode:
+        description: "Disposable database mode (never production)"
+        required: true
+        default: "ephemeral-runner"
+        type: choice
+        options:
+          - ephemeral-runner
+          - disposable-cloud-db
+
+concurrency:
+  group: db-rls-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify-migrations-and-rls:
+    name: Verify Chronological Migrations & Phase 3/4 RLS
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify authoritative Phase 1 baseline migration exists
+        run: |
+          set -euo pipefail
+          has_profiles=false
+          has_courses=false
+          while IFS= read -r migration_file; do
+            base="$(basename "$migration_file")"
+            if [[ "$base" < "20261211000001_phase2_auth_security.sql" ]]; then
+              if grep -Eiq "CREATE TABLE[[:space:]]+(IF NOT EXISTS[[:space:]]+)?(public\.)?profiles\b" "$migration_file"; then
+                has_profiles=true
+              fi
+              if grep -Eiq "CREATE TABLE[[:space:]]+(IF NOT EXISTS[[:space:]]+)?(public\.)?courses\b" "$migration_file"; then
+                has_courses=true
+              fi
+            fi
+          done < <(find supabase/migrations -maxdepth 1 -type f -name "*.sql" | sort)
+
+          if [[ "$has_profiles" != "true" || "$has_courses" != "true" ]]; then
+            echo "::error::Missing authoritative Phase 1 baseline migration in supabase/migrations/ (must create public.profiles and public.courses before 20261211000001_phase2_auth_security.sql)."
+            echo "Export the read-only schema from production via Supabase Dashboard SQL Editor (see docs/CLOUD_DATABASE_RECOVERY_AND_CI.md), obtain review, and commit the Phase 1 baseline migration."
+            exit 1
+          fi
+
+      - name: Install PostgreSQL client tools on runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client
+
+      - name: Setup Supabase CLI on runner (ephemeral-runner mode)
+        if: ${{ inputs.target_mode != 'disposable-cloud-db' }}
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Start ephemeral Supabase stack inside temporary runner
+        if: ${{ inputs.target_mode != 'disposable-cloud-db' }}
+        run: |
+          set -euo pipefail
+          supabase start
+
+      - name: Replay chronological migrations on disposable cloud database
+        if: ${{ inputs.target_mode == 'disposable-cloud-db' }}
+        env:
+          DISPOSABLE_SUPABASE_DB_URL: ${{ secrets.DISPOSABLE_SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${DISPOSABLE_SUPABASE_DB_URL:-}" ]]; then
+            echo "::error::DISPOSABLE_SUPABASE_DB_URL secret is required for disposable-cloud-db mode."
+            exit 1
+          fi
+          # Strictly prohibit running CI migrations against production project kwglzrrtjukqjdwzcprn.
+          if [[ "$DISPOSABLE_SUPABASE_DB_URL" == *"kwglzrrtjukqjdwzcprn"* ]]; then
+            echo "::error::Refusing to run against production project kwglzrrtjukqjdwzcprn."
+            exit 1
+          fi
+          while IFS= read -r migration_file; do
+            echo "Applying migration: $migration_file"
+            psql "$DISPOSABLE_SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f "$migration_file"
+          done < <(find supabase/migrations -maxdepth 1 -type f -name "*.sql" | sort)
+
+      - name: Execute Phase 3 and Phase 4 RLS verification scripts
+        env:
+          TARGET_MODE: ${{ inputs.target_mode || 'ephemeral-runner' }}
+          DISPOSABLE_SUPABASE_DB_URL: ${{ secrets.DISPOSABLE_SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          if [[ "$TARGET_MODE" == "disposable-cloud-db" ]]; then
+            if [[ -z "${DISPOSABLE_SUPABASE_DB_URL:-}" ]]; then
+              echo "::error::DISPOSABLE_SUPABASE_DB_URL secret is not set."
+              exit 1
+            fi
+            if [[ "$DISPOSABLE_SUPABASE_DB_URL" == *"kwglzrrtjukqjdwzcprn"* ]]; then
+              echo "::error::Refusing to run RLS scripts against production project kwglzrrtjukqjdwzcprn."
+              exit 1
+            fi
+            DB_CONN="$DISPOSABLE_SUPABASE_DB_URL"
+          else
+            DB_CONN="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          fi
+
+          echo "Running Phase 3 RLS verification..."
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase3_rls_verification.sql | tee phase3_rls.log
+          grep -q "ALL PHASE 3 BEHAVIORAL RLS CHECKS PASSED" phase3_rls.log
+
+          echo "Running Phase 4 RLS verification..."
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase4_rls_verification.sql | tee phase4_rls.log
+          grep -q "ALL PHASE 4 BEHAVIORAL RLS CHECKS PASSED" phase4_rls.log
+
+      - name: Stop ephemeral Supabase stack on runner
+        if: ${{ always() && inputs.target_mode != 'disposable-cloud-db' }}
+        run: |
+          if command -v supabase >/dev/null 2>&1; then
+            supabase stop --no-backup || true
+          fi
