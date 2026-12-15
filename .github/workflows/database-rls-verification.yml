@@ -59,6 +59,7 @@ jobs:
           mv /tmp/migrations_backup/*.sql supabase/migrations/
 
       - name: Replay Path A (Fresh Phase 1 -> Phase 2 -> Phase 3 -> Phase 4)
+        id: replay_a
         run: |
           set -euo pipefail
           DB_CONN="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
@@ -68,22 +69,41 @@ jobs:
           psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261214000001_phase3_core_learning.sql
           psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261215000001_phase4_admin_faculty.sql
 
-      - name: Verify Path A RLS, Policies, Trigger, and Authz
+      - name: Verify Path A - Phase 3 RLS
+        if: "!cancelled() && steps.replay_a.outcome == 'success'"
         run: |
-          set -euo pipefail
+          set -o pipefail
           DB_CONN="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          if ! psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase3_rls_verification.sql > path_a_p3.log 2>&1; then
+            cat path_a_p3.log
+            echo "::error::$(grep -E 'ERROR:|DETAIL:|HINT:|CONTEXT:|FAIL:' path_a_p3.log | tail -n 10 | tr '\n' ' ')"
+            exit 1
+          fi
+          grep -q "ALL PHASE 3 BEHAVIORAL RLS CHECKS PASSED" path_a_p3.log || { echo "::error::Missing Phase 3 pass marker"; exit 1; }
 
-          echo "Running Phase 3 RLS verification..."
-          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase3_rls_verification.sql 2>&1 | tee path_a_p3.log
-          grep -q "ALL PHASE 3 BEHAVIORAL RLS CHECKS PASSED" path_a_p3.log
+      - name: Verify Path A - Phase 4 RLS
+        if: "!cancelled() && steps.replay_a.outcome == 'success'"
+        run: |
+          set -o pipefail
+          DB_CONN="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          if ! psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase4_rls_verification.sql > path_a_p4.log 2>&1; then
+            cat path_a_p4.log
+            echo "::error::$(grep -E 'ERROR:|DETAIL:|HINT:|CONTEXT:|FAIL:' path_a_p4.log | tail -n 10 | tr '\n' ' ')"
+            exit 1
+          fi
+          grep -q "ALL PHASE 4 BEHAVIORAL RLS CHECKS PASSED" path_a_p4.log || { echo "::error::Missing Phase 4 pass marker"; exit 1; }
 
-          echo "Running Phase 4 RLS verification..."
-          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase4_rls_verification.sql 2>&1 | tee path_a_p4.log
-          grep -q "ALL PHASE 4 BEHAVIORAL RLS CHECKS PASSED" path_a_p4.log
-
-          echo "Running Phase A2 Authz/Policy/Trigger verification..."
-          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase_a2_upgrade_and_authz_verification.sql 2>&1 | tee path_a_a2.log
-          grep -q "ALL PHASE A2 AUTHORIZATION, POLICY & TRIGGER CHECKS PASSED" path_a_a2.log
+      - name: Verify Path A - Phase A2 Authz, Policy & Trigger
+        if: "!cancelled() && steps.replay_a.outcome == 'success'"
+        run: |
+          set -o pipefail
+          DB_CONN="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          if ! psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase_a2_upgrade_and_authz_verification.sql > path_a_a2.log 2>&1; then
+            cat path_a_a2.log
+            echo "::error::$(grep -E 'ERROR:|DETAIL:|HINT:|CONTEXT:|FAIL:' path_a_a2.log | tail -n 10 | tr '\n' ' ')"
+            exit 1
+          fi
+          grep -q "ALL PHASE A2 AUTHORIZATION, POLICY & TRIGGER CHECKS PASSED" path_a_a2.log || { echo "::error::Missing Phase A2 pass marker"; exit 1; }
 
       - name: Stop ephemeral Supabase stack
         if: always()
@@ -118,6 +138,7 @@ jobs:
           mv /tmp/migrations_backup/*.sql supabase/migrations/
 
       - name: Replay Path B (Legacy Phase 1 -> Phase 2 -> Seed Legacy Data -> Phase 3 -> Phase 4 -> Re-run Idempotency)
+        id: replay_b
         run: |
           set -euo pipefail
           DB_CONN="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
@@ -131,26 +152,53 @@ jobs:
           psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261214000001_phase3_core_learning.sql
           psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261215000001_phase4_admin_faculty.sql
 
-      - name: Verify Path B Legacy Preservation, RLS, Policies, Trigger, and Authz
+      - name: Verify Path B - Legacy Data Preservation
+        if: "!cancelled() && steps.replay_b.outcome == 'success'"
         run: |
-          set -euo pipefail
+          set -o pipefail
           DB_CONN="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          if ! psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase_a2_legacy_preservation_verification.sql > path_b_legacy.log 2>&1; then
+            cat path_b_legacy.log
+            echo "::error::$(grep -E 'ERROR:|DETAIL:|HINT:|CONTEXT:|FAIL:' path_b_legacy.log | tail -n 10 | tr '\n' ' ')"
+            exit 1
+          fi
+          grep -q "ALL PHASE A2 LEGACY DATA PRESERVATION CHECKS PASSED" path_b_legacy.log || { echo "::error::Missing Legacy Preservation pass marker"; exit 1; }
 
-          echo "Running Phase A2 legacy data preservation verification..."
-          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase_a2_legacy_preservation_verification.sql 2>&1 | tee path_b_legacy.log
-          grep -q "ALL PHASE A2 LEGACY DATA PRESERVATION CHECKS PASSED" path_b_legacy.log
+      - name: Verify Path B - Phase 3 RLS
+        if: "!cancelled() && steps.replay_b.outcome == 'success'"
+        run: |
+          set -o pipefail
+          DB_CONN="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          if ! psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase3_rls_verification.sql > path_b_p3.log 2>&1; then
+            cat path_b_p3.log
+            echo "::error::$(grep -E 'ERROR:|DETAIL:|HINT:|CONTEXT:|FAIL:' path_b_p3.log | tail -n 10 | tr '\n' ' ')"
+            exit 1
+          fi
+          grep -q "ALL PHASE 3 BEHAVIORAL RLS CHECKS PASSED" path_b_p3.log || { echo "::error::Missing Phase 3 pass marker"; exit 1; }
 
-          echo "Running Phase 3 RLS verification..."
-          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase3_rls_verification.sql 2>&1 | tee path_b_p3.log
-          grep -q "ALL PHASE 3 BEHAVIORAL RLS CHECKS PASSED" path_b_p3.log
+      - name: Verify Path B - Phase 4 RLS
+        if: "!cancelled() && steps.replay_b.outcome == 'success'"
+        run: |
+          set -o pipefail
+          DB_CONN="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          if ! psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase4_rls_verification.sql > path_b_p4.log 2>&1; then
+            cat path_b_p4.log
+            echo "::error::$(grep -E 'ERROR:|DETAIL:|HINT:|CONTEXT:|FAIL:' path_b_p4.log | tail -n 10 | tr '\n' ' ')"
+            exit 1
+          fi
+          grep -q "ALL PHASE 4 BEHAVIORAL RLS CHECKS PASSED" path_b_p4.log || { echo "::error::Missing Phase 4 pass marker"; exit 1; }
 
-          echo "Running Phase 4 RLS verification..."
-          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase4_rls_verification.sql 2>&1 | tee path_b_p4.log
-          grep -q "ALL PHASE 4 BEHAVIORAL RLS CHECKS PASSED" path_b_p4.log
-
-          echo "Running Phase A2 Authz/Policy/Trigger verification..."
-          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase_a2_upgrade_and_authz_verification.sql 2>&1 | tee path_b_a2.log
-          grep -q "ALL PHASE A2 AUTHORIZATION, POLICY & TRIGGER CHECKS PASSED" path_b_a2.log
+      - name: Verify Path B - Phase A2 Authz, Policy & Trigger
+        if: "!cancelled() && steps.replay_b.outcome == 'success'"
+        run: |
+          set -o pipefail
+          DB_CONN="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          if ! psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase_a2_upgrade_and_authz_verification.sql > path_b_a2.log 2>&1; then
+            cat path_b_a2.log
+            echo "::error::$(grep -E 'ERROR:|DETAIL:|HINT:|CONTEXT:|FAIL:' path_b_a2.log | tail -n 10 | tr '\n' ' ')"
+            exit 1
+          fi
+          grep -q "ALL PHASE A2 AUTHORIZATION, POLICY & TRIGGER CHECKS PASSED" path_b_a2.log || { echo "::error::Missing Phase A2 pass marker"; exit 1; }
 
       - name: Stop ephemeral Supabase stack
         if: always()
