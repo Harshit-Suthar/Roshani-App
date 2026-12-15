@@ -215,10 +215,11 @@ BEGIN
     UPDATE public.course_enrollments SET status = 'active' WHERE user_id = v_stu_1 AND course_id = v_course;
     PERFORM public.get_quiz_for_staff(v_quiz);
 
-    -- Student 1 submits assignment & quiz attempt
+    -- Student 1 submits assignment (omitting id to match least-privilege column GRANTs) & quiz attempt
     PERFORM set_config('request.jwt.claims', json_build_object('sub', v_stu_1, 'role', 'authenticated')::TEXT, true);
-    INSERT INTO public.assignment_submissions (id, assignment_id, course_id, user_id, submission_text, status)
-    VALUES (v_sub_1, v_assign, v_course, v_stu_1, 'My work', 'submitted');
+    INSERT INTO public.assignment_submissions (assignment_id, course_id, user_id, submission_text, status)
+    VALUES (v_assign, v_course, v_stu_1, 'My work', 'submitted')
+    RETURNING id INTO v_sub_1;
 
     PERFORM public.submit_quiz_attempt(v_quiz, jsonb_build_object(v_q::TEXT, v_opt_ok::TEXT));
 
