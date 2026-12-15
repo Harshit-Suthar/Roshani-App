@@ -13,6 +13,10 @@ import com.example.learnhub.data.phase3.LessonEntity
 import com.example.learnhub.data.phase3.LessonResourceDao
 import com.example.learnhub.data.phase3.LessonResourceEntity
 import com.example.learnhub.data.phase3.LmsRemoteDataSource
+import com.example.learnhub.sync.EnrollmentSyncPayload
+import com.example.learnhub.sync.LessonProgressSyncPayload
+import com.example.learnhub.sync.LessonResourceSyncPayload
+import com.example.learnhub.sync.LmsSyncEnqueuer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -20,7 +24,8 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 
 class CourseCatalogRepository(
-    private val courseDao: CourseDao
+    private val courseDao: CourseDao,
+    private val syncEnqueuer: LmsSyncEnqueuer? = null
 ) {
     fun observeCategories(publishedOnly: Boolean = true): Flow<List<String>> =
         courseDao.observeCategories(publishedOnly)
@@ -85,6 +90,8 @@ class CourseCatalogRepository(
             is LmsResult.Success -> r.data
             is LmsResult.Failure -> return@withContext r
         }
+        val now = System.currentTimeMillis()
+        val resolvedInstructorId = course.instructorId ?: actorUserId
         courseDao.updateCourseMetadataV13(
             courseId = courseId,
             title = title.trim(),
@@ -94,9 +101,31 @@ class CourseCatalogRepository(
             category = category.trim(),
             status = status.lowercase(),
             thumbnailUrl = validatedThumb,
-            instructorId = course.instructorId ?: actorUserId,
-            enrollmentType = enrollmentType.lowercase()
+            instructorId = resolvedInstructorId,
+            enrollmentType = enrollmentType.lowercase(),
+            updatedAt = now
         )
+        if (syncEnqueuer != null && !actorUserId.isNullOrBlank()) {
+            val updatedEntity = course.copy(
+                title = title.trim(),
+                instructor = instructor.trim(),
+                description = description.trim(),
+                duration = duration.trim(),
+                category = category.trim(),
+                status = status.lowercase(),
+                thumbnailUrl = validatedThumb,
+                instructorId = resolvedInstructorId,
+                enrollmentType = enrollmentType.lowercase(),
+                updatedAt = now
+            )
+            syncEnqueuer.enqueueCourseUpsert(
+                ownerUserId = actorUserId,
+                ownerEmail = actorEmail.orEmpty(),
+                course = updatedEntity,
+                isCreate = false,
+                baseUpdatedAt = course.updatedAt
+            )
+        }
         LmsResult.Success(Unit)
     }
 
@@ -115,7 +144,17 @@ class CourseCatalogRepository(
         if (!CourseStatus.isValid(status)) {
             return@withContext LmsResult.Failure("Invalid course status '$status'.", LmsErrorCode.VALIDATION)
         }
-        courseDao.updateCourseStatus(courseId, status.lowercase())
+        val now = System.currentTimeMillis()
+        courseDao.updateCourseStatus(courseId, status.lowercase(), now)
+        if (syncEnqueuer != null && !actorUserId.isNullOrBlank()) {
+            syncEnqueuer.enqueueCourseUpsert(
+                ownerUserId = actorUserId,
+                ownerEmail = actorEmail.orEmpty(),
+                course = course.copy(status = status.lowercase(), updatedAt = now),
+                isCreate = false,
+                baseUpdatedAt = course.updatedAt
+            )
+        }
         LmsResult.Success(Unit)
     }
 }
@@ -127,7 +166,8 @@ class CurriculumRepository(
     private val resourceDao: LessonResourceDao,
     private val lessonProgressDao: LessonProgressDao,
     private val enrollmentDao: EnrollmentDao,
-    private val remoteDataSource: LmsRemoteDataSource? = null
+    private val remoteDataSource: LmsRemoteDataSource? = null,
+    private val syncEnqueuer: LmsSyncEnqueuer? = null
 ) {
     fun observeSections(courseId: String, includeUnpublished: Boolean): Flow<List<CourseSectionEntity>> =
         if (includeUnpublished) sectionDao.observeSectionsForCourse(courseId)
@@ -170,6 +210,7 @@ class CurriculumRepository(
         }
         val existing = sectionId?.let { sectionDao.getSectionByIdOnce(it) }
         val existingSections = sectionDao.getSectionsForCourseOnce(courseId)
+        val queued = syncEnqueuer != null && !actorUserId.isNullOrBlank()
         val entity = CourseSectionEntity(
             id = existing?.id ?: sectionId ?: UUID.randomUUID().toString(),
             courseId = courseId,
@@ -179,9 +220,18 @@ class CurriculumRepository(
             isPublished = isPublished,
             createdAt = existing?.createdAt ?: System.currentTimeMillis(),
             updatedAt = System.currentTimeMillis(),
-            syncStatus = SyncStatus.LOCAL_ONLY
+            syncStatus = if (queued) SyncStatus.PENDING_UPLOAD else SyncStatus.LOCAL_ONLY
         )
         sectionDao.upsertSection(entity)
+        if (queued) {
+            syncEnqueuer.enqueueSectionUpsert(
+                ownerUserId = actorUserId,
+                ownerEmail = actorEmail.orEmpty(),
+                section = entity,
+                isCreate = existing == null,
+                baseUpdatedAt = existing?.updatedAt
+            )
+        }
         LmsResult.Success(entity)
     }
 
@@ -198,6 +248,19 @@ class CurriculumRepository(
             return@withContext LmsResult.Failure("Not authorized to reorder sections.", LmsErrorCode.UNAUTHORIZED)
         }
         sectionDao.reorderSections(orderedIds)
+        if (syncEnqueuer != null && !actorUserId.isNullOrBlank()) {
+            orderedIds.forEachIndexed { idx, id ->
+                sectionDao.getSectionByIdOnce(id)?.let { sec ->
+                    syncEnqueuer.enqueueSectionUpsert(
+                        ownerUserId = actorUserId,
+                        ownerEmail = actorEmail.orEmpty(),
+                        section = sec.copy(sortOrder = idx),
+                        isCreate = false,
+                        baseUpdatedAt = sec.updatedAt
+                    )
+                }
+            }
+        }
         LmsResult.Success(Unit)
     }
 
@@ -214,6 +277,9 @@ class CurriculumRepository(
             return@withContext LmsResult.Failure("Not authorized to delete section.", LmsErrorCode.UNAUTHORIZED)
         }
         sectionDao.deleteSectionById(sectionId)
+        if (syncEnqueuer != null && !actorUserId.isNullOrBlank()) {
+            syncEnqueuer.enqueueSectionDelete(actorUserId, actorEmail.orEmpty(), sectionId)
+        }
         LmsResult.Success(Unit)
     }
 
@@ -253,6 +319,7 @@ class CurriculumRepository(
         }
         val existing = lessonId?.let { lessonDao.getLessonByIdOnce(it) }
         val existingInSection = lessonDao.getOrderedLessonsForCourseOnce(courseId).filter { it.sectionId == sectionId }
+        val queued = syncEnqueuer != null && !actorUserId.isNullOrBlank()
         val entity = LessonEntity(
             id = existing?.id ?: lessonId ?: UUID.randomUUID().toString(),
             courseId = courseId,
@@ -269,9 +336,18 @@ class CurriculumRepository(
             isPreview = isPreview,
             createdAt = existing?.createdAt ?: System.currentTimeMillis(),
             updatedAt = System.currentTimeMillis(),
-            syncStatus = SyncStatus.LOCAL_ONLY
+            syncStatus = if (queued) SyncStatus.PENDING_UPLOAD else SyncStatus.LOCAL_ONLY
         )
         lessonDao.upsertLesson(entity)
+        if (queued) {
+            syncEnqueuer!!.enqueueLessonUpsert(
+                ownerUserId = actorUserId!!,
+                ownerEmail = actorEmail.orEmpty(),
+                lesson = entity,
+                isCreate = existing == null,
+                baseUpdatedAt = existing?.updatedAt
+            )
+        }
         LmsResult.Success(entity)
     }
 
@@ -288,6 +364,19 @@ class CurriculumRepository(
             return@withContext LmsResult.Failure("Not authorized to reorder lessons.", LmsErrorCode.UNAUTHORIZED)
         }
         lessonDao.reorderLessons(orderedIds)
+        if (syncEnqueuer != null && !actorUserId.isNullOrBlank()) {
+            orderedIds.forEachIndexed { idx, id ->
+                lessonDao.getLessonByIdOnce(id)?.let { les ->
+                    syncEnqueuer.enqueueLessonUpsert(
+                        ownerUserId = actorUserId,
+                        ownerEmail = actorEmail.orEmpty(),
+                        lesson = les.copy(sortOrder = idx),
+                        isCreate = false,
+                        baseUpdatedAt = les.updatedAt
+                    )
+                }
+            }
+        }
         LmsResult.Success(Unit)
     }
 
@@ -304,6 +393,9 @@ class CurriculumRepository(
             return@withContext LmsResult.Failure("Not authorized to delete lesson.", LmsErrorCode.UNAUTHORIZED)
         }
         lessonDao.deleteLessonById(lessonId)
+        if (syncEnqueuer != null && !actorUserId.isNullOrBlank()) {
+            syncEnqueuer.enqueueLessonDelete(actorUserId, actorEmail.orEmpty(), lessonId)
+        }
         LmsResult.Success(Unit)
     }
 
@@ -331,6 +423,7 @@ class CurriculumRepository(
             is LmsResult.Success -> r.data
             is LmsResult.Failure -> return@withContext r
         }
+        val queued = syncEnqueuer != null && !actorUserId.isNullOrBlank()
         val existingCount = resourceDao.getResourcesForLessonOnce(lessonId).size
         val entity = LessonResourceEntity(
             courseId = courseId,
@@ -340,9 +433,25 @@ class CurriculumRepository(
             url = validUrl,
             mimeType = mimeType?.trim()?.takeIf { it.isNotEmpty() },
             sortOrder = existingCount,
-            syncStatus = SyncStatus.LOCAL_ONLY
+            syncStatus = if (queued) SyncStatus.PENDING_UPLOAD else SyncStatus.LOCAL_ONLY
         )
         resourceDao.upsertResource(entity)
+        if (queued) {
+            syncEnqueuer!!.enqueueResourceUpsert(
+                ownerUserId = actorUserId!!,
+                ownerEmail = actorEmail.orEmpty(),
+                resource = LessonResourceSyncPayload(
+                    id = entity.id,
+                    lessonId = entity.lessonId,
+                    courseId = entity.courseId,
+                    title = entity.title,
+                    resourceType = entity.resourceType,
+                    url = entity.url,
+                    mimeType = entity.mimeType,
+                    sortOrder = entity.sortOrder
+                )
+            )
+        }
         LmsResult.Success(entity)
     }
 
@@ -359,6 +468,9 @@ class CurriculumRepository(
             return@withContext LmsResult.Failure("Not authorized to delete resources.", LmsErrorCode.UNAUTHORIZED)
         }
         resourceDao.deleteResourceById(resourceId)
+        if (syncEnqueuer != null && !actorUserId.isNullOrBlank()) {
+            syncEnqueuer.enqueueResourceDelete(actorUserId, actorEmail.orEmpty(), resourceId)
+        }
         LmsResult.Success(Unit)
     }
 
@@ -405,6 +517,8 @@ class CurriculumRepository(
         val now = System.currentTimeMillis()
         val lessonNumber = lesson.legacyLessonNumber ?: (lesson.sortOrder + 1)
         val existing = lessonProgressDao.getProgressByLessonUuidOnce(cleanEmail, courseId, lesson.id)
+        val resolvedCompletedAt = if (completed) (existing?.completedAt ?: now) else null
+        val queued = syncEnqueuer != null && !userId.isNullOrBlank()
         lessonProgressDao.markLessonCompletedInternal(
             LessonProgressEntity(
                 userEmail = cleanEmail,
@@ -415,15 +529,30 @@ class CurriculumRepository(
                 userId = userId ?: existing?.userId,
                 lessonUuid = lesson.id,
                 lastAccessedAt = now,
-                completedAt = if (completed) (existing?.completedAt ?: now) else null,
-                syncStatus = SyncStatus.LOCAL_ONLY
+                completedAt = resolvedCompletedAt,
+                syncStatus = if (queued) SyncStatus.PENDING_UPLOAD else SyncStatus.LOCAL_ONLY
             )
         )
+        if (queued) {
+            syncEnqueuer!!.enqueueLessonProgress(
+                ownerUserId = userId!!,
+                ownerEmail = cleanEmail,
+                payload = LessonProgressSyncPayload(
+                    courseId = courseId,
+                    lessonUuid = lesson.id,
+                    lessonTitle = lesson.title,
+                    completed = completed,
+                    completedAtMs = resolvedCompletedAt,
+                    lastAccessedAtMs = now
+                )
+            )
+        }
         val totalLessons = lessonDao.countPublishedLessonsForCourse(courseId)
         val completedCount = lessonProgressDao.countCompletedDistinctOnce(cleanEmail, courseId)
         val progress = if (totalLessons > 0) (completedCount.toFloat() / totalLessons.toFloat()).coerceIn(0f, 1f) else 0f
-        enrollmentDao.updateEnrollmentProgressV13(cleanEmail, courseId, progress, now, SyncStatus.LOCAL_ONLY)
-        enrollmentDao.updateLastAccessedLesson(cleanEmail, courseId, lesson.id, now, SyncStatus.LOCAL_ONLY)
+        val enrSync = if (queued) SyncStatus.PENDING_UPLOAD else SyncStatus.LOCAL_ONLY
+        enrollmentDao.updateEnrollmentProgressV13(cleanEmail, courseId, progress, now, enrSync)
+        enrollmentDao.updateLastAccessedLesson(cleanEmail, courseId, lesson.id, now, enrSync)
         progress
     }
 
@@ -488,7 +617,8 @@ class CurriculumRepository(
 class EnrollmentRepository(
     private val courseDao: CourseDao,
     private val enrollmentDao: EnrollmentDao,
-    private val remoteDataSource: LmsRemoteDataSource? = null
+    private val remoteDataSource: LmsRemoteDataSource? = null,
+    private val syncEnqueuer: LmsSyncEnqueuer? = null
 ) {
     fun observeEnrollmentsForUser(userEmail: String): Flow<List<EnrollmentEntity>> =
         enrollmentDao.getEnrollmentsForUser(userEmail.trim().lowercase())
@@ -516,6 +646,7 @@ class EnrollmentRepository(
 
         var finalStatus = targetStatus
         var syncStatus = SyncStatus.LOCAL_ONLY
+        var needsQueue = false
         if (tryRemote && remoteDataSource != null && !userId.isNullOrBlank()) {
             try {
                 val remoteResult = remoteDataSource.enrollInCourse(courseId)
@@ -524,9 +655,13 @@ class EnrollmentRepository(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
-                // Keep offline-first local enrollment marked LOCAL_ONLY / PENDING_UPLOAD
+                // Keep offline-first local enrollment marked PENDING_UPLOAD and queue durable retry
                 syncStatus = SyncStatus.PENDING_UPLOAD
+                needsQueue = true
             }
+        } else if (syncEnqueuer != null && !userId.isNullOrBlank()) {
+            syncStatus = SyncStatus.PENDING_UPLOAD
+            needsQueue = true
         }
 
         val now = System.currentTimeMillis()
@@ -548,12 +683,26 @@ class EnrollmentRepository(
         } else {
             enrollmentDao.updateEnrollmentStatus(cleanEmail, courseId, finalStatus, now, syncStatus)
         }
+        if (needsQueue && syncEnqueuer != null && !userId.isNullOrBlank()) {
+            syncEnqueuer.enqueueEnrollmentAction(
+                ownerUserId = userId,
+                ownerEmail = cleanEmail,
+                payload = EnrollmentSyncPayload(
+                    courseId = courseId,
+                    targetUserId = userId,
+                    targetUserEmail = cleanEmail,
+                    action = "REQUEST",
+                    newStatus = finalStatus
+                )
+            )
+        }
         LmsResult.Success(entity)
     }
 
     suspend fun cancelOwnEnrollment(
         userEmail: String,
-        courseId: String
+        courseId: String,
+        userId: String? = null
     ): LmsResult<Unit> = withContext(Dispatchers.IO) {
         val cleanEmail = userEmail.trim().lowercase()
         val existing = enrollmentDao.getEnrollmentOnce(cleanEmail, courseId)
@@ -561,7 +710,27 @@ class EnrollmentRepository(
         if (existing.status == EnrollmentStatus.COMPLETED) {
             return@withContext LmsResult.Failure("Completed enrollments cannot be cancelled.", LmsErrorCode.VALIDATION)
         }
-        enrollmentDao.updateEnrollmentStatus(cleanEmail, courseId, EnrollmentStatus.CANCELLED)
+        val resolvedUid = userId ?: existing.userId
+        val queued = syncEnqueuer != null && !resolvedUid.isNullOrBlank()
+        enrollmentDao.updateEnrollmentStatus(
+            userEmail = cleanEmail,
+            courseId = courseId,
+            status = EnrollmentStatus.CANCELLED,
+            syncStatus = if (queued) SyncStatus.PENDING_UPLOAD else SyncStatus.LOCAL_ONLY
+        )
+        if (queued) {
+            syncEnqueuer!!.enqueueEnrollmentAction(
+                ownerUserId = resolvedUid!!,
+                ownerEmail = cleanEmail,
+                payload = EnrollmentSyncPayload(
+                    courseId = courseId,
+                    targetUserId = resolvedUid,
+                    targetUserEmail = cleanEmail,
+                    action = "CANCEL",
+                    newStatus = EnrollmentStatus.CANCELLED
+                )
+            )
+        }
         LmsResult.Success(Unit)
     }
 
@@ -581,13 +750,30 @@ class EnrollmentRepository(
         if (!EnrollmentStatus.isValid(newStatus)) {
             return@withContext LmsResult.Failure("Invalid enrollment status '$newStatus'.", LmsErrorCode.VALIDATION)
         }
+        val cleanTarget = targetUserEmail.trim().lowercase()
+        val existing = enrollmentDao.getEnrollmentOnce(cleanTarget, courseId)
+        val queued = syncEnqueuer != null && !actorUserId.isNullOrBlank() && !existing?.userId.isNullOrBlank()
         val updated = enrollmentDao.updateEnrollmentStatus(
-            userEmail = targetUserEmail.trim().lowercase(),
+            userEmail = cleanTarget,
             courseId = courseId,
-            status = newStatus.lowercase()
+            status = newStatus.lowercase(),
+            syncStatus = if (queued) SyncStatus.PENDING_UPLOAD else SyncStatus.LOCAL_ONLY
         )
         if (updated == 0) {
             return@withContext LmsResult.Failure("Enrollment not found.", LmsErrorCode.NOT_FOUND)
+        }
+        if (queued) {
+            syncEnqueuer.enqueueEnrollmentAction(
+                ownerUserId = actorUserId,
+                ownerEmail = actorEmail.orEmpty(),
+                payload = EnrollmentSyncPayload(
+                    courseId = courseId,
+                    targetUserId = existing.userId,
+                    targetUserEmail = cleanTarget,
+                    action = "STAFF_STATUS",
+                    newStatus = newStatus.lowercase()
+                )
+            )
         }
         LmsResult.Success(Unit)
     }

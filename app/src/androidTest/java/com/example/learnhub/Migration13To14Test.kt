@@ -133,7 +133,10 @@ class Migration13To14Test {
                 context,
                 LearnHubDatabase::class.java,
                 dbName
-            ).addMigrations(LearnHubDatabase.MIGRATION_13_14).build()
+            ).addMigrations(
+                LearnHubDatabase.MIGRATION_13_14,
+                LearnHubDatabase.MIGRATION_14_15
+            ).build()
 
             try {
                 runBlocking {
@@ -277,7 +280,8 @@ class Migration13To14Test {
                 dbName
             ).addMigrations(
                 LearnHubDatabase.MIGRATION_12_13,
-                LearnHubDatabase.MIGRATION_13_14
+                LearnHubDatabase.MIGRATION_13_14,
+                LearnHubDatabase.MIGRATION_14_15
             ).build()
 
             try {

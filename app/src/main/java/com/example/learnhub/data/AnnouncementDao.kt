@@ -116,4 +116,19 @@ interface AnnouncementDao {
         LIMIT :limit
     """)
     fun observeRecentPublishedAnnouncements(limit: Int = 5): Flow<List<AnnouncementEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAnnouncementReturningId(announcement: AnnouncementEntity): Long
+
+    @Query("SELECT * FROM announcements WHERE remoteId = :remoteId LIMIT 1")
+    suspend fun getByRemoteIdOnce(remoteId: String): AnnouncementEntity?
+
+    @Query("UPDATE announcements SET remoteId = :remoteId, syncStatus = :syncStatus WHERE id = :id")
+    suspend fun setRemoteIdAndSyncStatus(id: Int, remoteId: String, syncStatus: String)
+
+    @Query("UPDATE announcements SET syncStatus = :syncStatus WHERE remoteId = :remoteId")
+    suspend fun updateSyncStatusByRemoteId(remoteId: String, syncStatus: String)
+
+    @Query("DELETE FROM announcements WHERE remoteId = :remoteId")
+    suspend fun deleteByRemoteId(remoteId: String)
 }

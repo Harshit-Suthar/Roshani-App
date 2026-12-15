@@ -168,7 +168,12 @@ class SupabaseCourseCrudTest {
             duration: String,
             category: String,
             createdAt: String?,
-            syncSource: String
+            syncSource: String,
+            status: String?,
+            thumbnailUrl: String?,
+            instructorId: String?,
+            enrollmentType: String?,
+            updatedAt: Long?
         ): Int {
             val existing = coursesMap[courseId] ?: return 0
             coursesMap[courseId] = existing.copy(
@@ -178,11 +183,18 @@ class SupabaseCourseCrudTest {
                 duration = duration,
                 category = category,
                 createdAt = createdAt,
-                syncSource = syncSource
+                syncSource = syncSource,
+                status = status ?: existing.status,
+                thumbnailUrl = thumbnailUrl ?: existing.thumbnailUrl,
+                instructorId = instructorId ?: existing.instructorId,
+                enrollmentType = enrollmentType ?: existing.enrollmentType,
+                updatedAt = updatedAt ?: existing.updatedAt
             )
             emitSnapshot()
             return 1
         }
+
+        override suspend fun getAllCoursesOnce(): List<CourseEntity> = coursesMap.values.toList()
 
         override fun getAllCourses(): Flow<List<CourseEntity>> =
             stateFlow.map { list -> list.filter { !it.isArchived }.sortedBy { it.title } }

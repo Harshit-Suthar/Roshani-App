@@ -172,4 +172,24 @@ interface LessonProgressDao {
         LIMIT 1
     """)
     suspend fun getMostRecentLessonForUserOnce(userEmail: String): LessonProgressEntity?
+
+    @Query("""
+        SELECT * FROM lesson_progress
+        WHERE LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+    """)
+    suspend fun getAllProgressForUserOnce(userEmail: String): List<LessonProgressEntity>
+
+    @Query("""
+        UPDATE lesson_progress
+        SET syncStatus = :syncStatus
+        WHERE LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+          AND courseId = :courseId
+          AND lessonUuid = :lessonUuid
+    """)
+    suspend fun updateSyncStatusByLessonUuid(
+        userEmail: String,
+        courseId: String,
+        lessonUuid: String,
+        syncStatus: String
+    )
 }

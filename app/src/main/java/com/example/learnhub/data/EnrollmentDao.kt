@@ -225,4 +225,18 @@ interface EnrollmentDao {
         ORDER BY COALESCE(lastAccessedAt, enrolledAt) DESC
     """)
     fun observeActiveEnrollmentsForUser(userEmail: String): Flow<List<EnrollmentEntity>>
+
+    @Query("""
+        UPDATE enrollments
+        SET syncStatus = :syncStatus,
+            updatedAt = :updatedAt
+        WHERE LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+          AND courseId = :courseId
+    """)
+    suspend fun updateEnrollmentSyncStatus(
+        userEmail: String,
+        courseId: String,
+        syncStatus: String,
+        updatedAt: Long = System.currentTimeMillis()
+    )
 }

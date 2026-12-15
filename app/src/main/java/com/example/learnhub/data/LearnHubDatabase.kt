@@ -30,6 +30,8 @@ import com.example.learnhub.data.phase3.QuizDao
 import com.example.learnhub.data.phase3.QuizEntity
 import com.example.learnhub.data.phase3.QuizOptionEntity
 import com.example.learnhub.data.phase3.QuizQuestionEntity
+import com.example.learnhub.sync.SyncOperationDao
+import com.example.learnhub.sync.SyncOperationEntity
 
 @Database(
     entities = [
@@ -58,9 +60,10 @@ import com.example.learnhub.data.phase3.QuizQuestionEntity
         CourseCategoryCacheEntity::class,
         AdminSettingsCacheEntity::class,
         AuditLogCacheEntity::class,
-        ManagementAlertCacheEntity::class
+        ManagementAlertCacheEntity::class,
+        SyncOperationEntity::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = true
 )
 abstract class LearnHubDatabase : RoomDatabase() {
@@ -92,6 +95,8 @@ abstract class LearnHubDatabase : RoomDatabase() {
     abstract fun assignmentDao(): AssignmentDao
 
     abstract fun phase4CacheDao(): Phase4CacheDao
+
+    abstract fun syncOperationDao(): SyncOperationDao
 
     companion object {
 
@@ -1233,6 +1238,51 @@ abstract class LearnHubDatabase : RoomDatabase() {
             }
         }
 
+        // Migration from database version 14 to version 15 (Phase B Durable Sync Queue)
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `sync_operations` (
+                        `id` TEXT NOT NULL,
+                        `ownerUserId` TEXT NOT NULL,
+                        `ownerEmail` TEXT NOT NULL,
+                        `entityType` TEXT NOT NULL,
+                        `entityId` TEXT NOT NULL,
+                        `operationType` TEXT NOT NULL,
+                        `payloadJson` TEXT NOT NULL,
+                        `idempotencyKey` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `retryCount` INTEGER NOT NULL,
+                        `maxRetries` INTEGER NOT NULL,
+                        `nextAttemptAt` INTEGER NOT NULL,
+                        `lastAttemptAt` INTEGER,
+                        `lastErrorCategory` TEXT,
+                        `lastErrorMessage` TEXT,
+                        `baseUpdatedAt` INTEGER,
+                        `conflictServerJson` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                """)
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_sync_operations_idempotencyKey` ON `sync_operations` (`idempotencyKey`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_sync_operations_ownerUserId_status_nextAttemptAt` ON `sync_operations` (`ownerUserId`, `status`, `nextAttemptAt`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_sync_operations_ownerUserId_entityType_entityId` ON `sync_operations` (`ownerUserId`, `entityType`, `entityId`)"
+                )
+
+                db.query("PRAGMA foreign_key_check").use { cursor ->
+                    check(!cursor.moveToFirst()) {
+                        "MIGRATION_14_15 foreign_key_check failed for table=${cursor.getString(0)}"
+                    }
+                }
+            }
+        }
+
         private fun queryCount(db: SupportSQLiteDatabase, sql: String): Long {
             return db.query(sql).use { cursor ->
                 if (cursor.moveToFirst()) cursor.getLong(0) else 0L
@@ -1259,7 +1309,8 @@ abstract class LearnHubDatabase : RoomDatabase() {
                         MIGRATION_10_11,
                         MIGRATION_11_12,
                         MIGRATION_12_13,
-                        MIGRATION_13_14
+                        MIGRATION_13_14,
+                        MIGRATION_14_15
                     )
                     .build()
 

@@ -55,6 +55,7 @@ import com.example.learnhub.lms.LearningDashboardRepository
 import com.example.learnhub.lms.LmsAuthorization
 import com.example.learnhub.lms.LmsResult
 import com.example.learnhub.lms.QuizRepository
+import com.example.learnhub.sync.SyncServiceLocator
 import com.example.learnhub.ui.lms.AssignmentsScreen
 import com.example.learnhub.ui.lms.CurriculumManagementScreen
 import com.example.learnhub.ui.lms.DynamicQuizScreen
@@ -916,23 +917,27 @@ fun LearnHubApp(
     val reconciliationRepository = remember(database) {
         LegacyReconciliationRepository(database)
     }
-    val courseCatalogRepository = remember(courseDao) {
-        CourseCatalogRepository(courseDao)
+    val syncEngine = remember(context) {
+        SyncServiceLocator.initialize(context)
+        SyncServiceLocator.syncEngine
     }
-    val curriculumRepository = remember(courseDao, courseSectionDao, lessonDao, lessonResourceDao, lessonProgressDao, enrollmentDao) {
-        CurriculumRepository(courseDao, courseSectionDao, lessonDao, lessonResourceDao, lessonProgressDao, enrollmentDao)
+    val courseCatalogRepository = remember(courseDao, syncEngine) {
+        CourseCatalogRepository(courseDao, syncEngine)
     }
-    val lmsEnrollmentRepository = remember(courseDao, enrollmentDao) {
-        EnrollmentRepository(courseDao, enrollmentDao)
+    val curriculumRepository = remember(courseDao, courseSectionDao, lessonDao, lessonResourceDao, lessonProgressDao, enrollmentDao, syncEngine) {
+        CurriculumRepository(courseDao, courseSectionDao, lessonDao, lessonResourceDao, lessonProgressDao, enrollmentDao, syncEnqueuer = syncEngine)
     }
-    val quizRepository = remember(courseDao, quizDao, enrollmentDao) {
-        QuizRepository(courseDao, quizDao, enrollmentDao)
+    val lmsEnrollmentRepository = remember(courseDao, enrollmentDao, syncEngine) {
+        EnrollmentRepository(courseDao, enrollmentDao, syncEnqueuer = syncEngine)
     }
-    val assignmentRepository = remember(courseDao, assignmentDao, enrollmentDao) {
-        AssignmentRepository(courseDao, assignmentDao, enrollmentDao)
+    val quizRepository = remember(courseDao, quizDao, enrollmentDao, syncEngine) {
+        QuizRepository(courseDao, quizDao, enrollmentDao, syncEnqueuer = syncEngine)
     }
-    val lmsAnnouncementRepository = remember(courseDao, announcementDao) {
-        AnnouncementRepository(courseDao, announcementDao)
+    val assignmentRepository = remember(courseDao, assignmentDao, enrollmentDao, syncEngine) {
+        AssignmentRepository(courseDao, assignmentDao, enrollmentDao, syncEngine)
+    }
+    val lmsAnnouncementRepository = remember(courseDao, announcementDao, syncEngine) {
+        AnnouncementRepository(courseDao, announcementDao, syncEngine)
     }
     val dashboardRepository = remember(courseDao, enrollmentDao, lessonDao, lessonProgressDao, assignmentDao, announcementDao, quizDao) {
         LearningDashboardRepository(courseDao, enrollmentDao, lessonDao, lessonProgressDao, assignmentDao, announcementDao, quizDao)
@@ -1145,6 +1150,20 @@ fun LearnHubApp(
 
     val normalizedUserEmail = remember(currentUserEmail) {
         normalizeEmail(currentUserEmail)
+    }
+
+    LaunchedEffect(currentSupabaseUserId, normalizedUserEmail) {
+        if (currentSupabaseUserId.isNotBlank() && normalizedUserEmail.isNotBlank()) {
+            syncEngine.onUserSignedIn(currentSupabaseUserId)
+            val pullResult = syncEngine.pullCloudStateForUser(
+                activeUserId = currentSupabaseUserId,
+                activeEmail = normalizedUserEmail
+            )
+            if (!pullResult.isComplete && !pullResult.errorMessage.isNullOrBlank()) {
+                cloudCourseSyncMessage =
+                    "Offline/partial sync (local changes preserved): ${pullResult.errorMessage}"
+            }
+        }
     }
 
     val userProfileFlow = remember(userDao, currentSupabaseUserId) {
@@ -1687,6 +1706,8 @@ fun LearnHubApp(
                                 ).show()
                             }
                         } finally {
+                            // Cancel pending background sync immediately while preserving User's isolated queue in Room
+                            syncEngine.onUserSignedOut()
                             // Clear all local session and transient UI/authorization state regardless of network result
                             csrfStateManager.clearPending()
                             currentSupabaseUserId = ""
@@ -1726,11 +1747,21 @@ fun LearnHubApp(
                         scope.launch {
                             isCloudCoursesSyncing = true
                             try {
-                                val result = SupabaseCourseRepository().syncCoursesToRoom(courseDao)
-                                cloudCourseSyncMessage = if (result.isComplete) {
-                                    "Synced ${result.syncedCoursesCount} courses across ${result.pagesFetched} page(s)."
+                                if (currentSupabaseUserId.isNotBlank() && normalizedUserEmail.isNotBlank()) {
+                                    val pushResult = syncEngine.processPendingOperations(expectedOwnerUserId = currentSupabaseUserId)
+                                    val pullResult = syncEngine.pullCloudStateForUser(currentSupabaseUserId, normalizedUserEmail)
+                                    cloudCourseSyncMessage = if (pullResult.isComplete) {
+                                        "Synced ${pullResult.coursesSynced} course(s), pushed ${pushResult.succeeded} pending change(s)."
+                                    } else {
+                                        "Partial/offline sync (cached data preserved): ${pullResult.errorMessage}"
+                                    }
                                 } else {
-                                    "Partial/offline sync (cached courses preserved): ${result.errorMessage}"
+                                    val result = SupabaseCourseRepository().syncCoursesToRoom(courseDao)
+                                    cloudCourseSyncMessage = if (result.isComplete) {
+                                        "Synced ${result.syncedCoursesCount} courses across ${result.pagesFetched} page(s)."
+                                    } else {
+                                        "Partial/offline sync (cached courses preserved): ${result.errorMessage}"
+                                    }
                                 }
                             } finally {
                                 isCloudCoursesSyncing = false
@@ -2251,20 +2282,36 @@ fun LearnHubApp(
 
                     onAddCourse = { title, instructor, description, duration, category ->
                         scope.launch {
-                            courseDao.insertCourse(
-                                CourseEntity(
-                                    title = title,
-                                    instructor = instructor,
-                                    description = description,
-                                    duration = duration,
-                                    category = category
-                                )
+                            val now = System.currentTimeMillis()
+                            val uid = currentSupabaseUserId.ifBlank { null }
+                            val newCourse = CourseEntity(
+                                title = title,
+                                instructor = instructor,
+                                description = description,
+                                duration = duration,
+                                category = category,
+                                status = "published",
+                                instructorId = uid,
+                                enrollmentType = "open",
+                                updatedAt = now,
+                                syncSource = if (uid != null) "PENDING_UPLOAD" else "LEGACY_LOCAL"
                             )
+                            courseDao.insertCourse(newCourse)
+                            if (uid != null) {
+                                syncEngine.enqueueCourseUpsert(
+                                    ownerUserId = uid,
+                                    ownerEmail = normalizedUserEmail,
+                                    course = newCourse,
+                                    isCreate = true
+                                )
+                            }
                         }
                     },
 
                     onUpdateCourse = { courseId, title, instructor, description, duration, category ->
                         scope.launch {
+                            val existing = courseDao.getCourseByIdOnce(courseId)
+                            val now = System.currentTimeMillis()
                             courseDao.updateCourseDetailsById(
                                 courseId = courseId,
                                 title = title,
@@ -2273,18 +2320,57 @@ fun LearnHubApp(
                                 duration = duration,
                                 category = category
                             )
+                            val uid = currentSupabaseUserId.ifBlank { null }
+                            if (uid != null && existing != null) {
+                                syncEngine.enqueueCourseUpsert(
+                                    ownerUserId = uid,
+                                    ownerEmail = normalizedUserEmail,
+                                    course = existing.copy(
+                                        title = title,
+                                        instructor = instructor,
+                                        description = description,
+                                        duration = duration,
+                                        category = category,
+                                        updatedAt = now
+                                    ),
+                                    isCreate = false,
+                                    baseUpdatedAt = existing.updatedAt
+                                )
+                            }
                         }
                     },
 
                     onArchiveCourse = { course ->
                         scope.launch {
-                            courseDao.archiveCourse(course.id)
+                            val now = System.currentTimeMillis()
+                            courseDao.archiveCourse(course.id, now)
+                            val uid = currentSupabaseUserId.ifBlank { null }
+                            if (uid != null) {
+                                syncEngine.enqueueCourseUpsert(
+                                    ownerUserId = uid,
+                                    ownerEmail = normalizedUserEmail,
+                                    course = course.copy(isArchived = true, status = "archived", archivedAt = now, updatedAt = now),
+                                    isCreate = false,
+                                    baseUpdatedAt = course.updatedAt
+                                )
+                            }
                         }
                     },
 
                     onRestoreCourse = { course ->
                         scope.launch {
+                            val now = System.currentTimeMillis()
                             courseDao.restoreCourse(course.id)
+                            val uid = currentSupabaseUserId.ifBlank { null }
+                            if (uid != null) {
+                                syncEngine.enqueueCourseUpsert(
+                                    ownerUserId = uid,
+                                    ownerEmail = normalizedUserEmail,
+                                    course = course.copy(isArchived = false, status = "published", archivedAt = null, updatedAt = now),
+                                    isCreate = false,
+                                    baseUpdatedAt = course.updatedAt
+                                )
+                            }
                         }
                     },
 

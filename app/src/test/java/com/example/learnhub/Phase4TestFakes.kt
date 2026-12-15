@@ -170,7 +170,12 @@ class FakePhase4CourseDao : CourseDao {
         duration: String,
         category: String,
         createdAt: String?,
-        syncSource: String
+        syncSource: String,
+        status: String?,
+        thumbnailUrl: String?,
+        instructorId: String?,
+        enrollmentType: String?,
+        updatedAt: Long?
     ): Int {
         var count = 0
         state.value = state.value.map {
@@ -183,12 +188,19 @@ class FakePhase4CourseDao : CourseDao {
                     duration = duration,
                     category = category,
                     createdAt = createdAt,
-                    syncSource = syncSource
+                    syncSource = syncSource,
+                    status = status ?: it.status,
+                    thumbnailUrl = thumbnailUrl ?: it.thumbnailUrl,
+                    instructorId = instructorId ?: it.instructorId,
+                    enrollmentType = enrollmentType ?: it.enrollmentType,
+                    updatedAt = updatedAt ?: it.updatedAt
                 )
             } else it
         }
         return count
     }
+
+    override suspend fun getAllCoursesOnce(): List<CourseEntity> = state.value
 
     override fun getAllCourses(): Flow<List<CourseEntity>> = state.map { list -> list.filter { !it.isArchived } }
     override suspend fun getCourseByIdOnce(courseId: String): CourseEntity? = state.value.firstOrNull { it.id == courseId }
@@ -361,6 +373,27 @@ class FakePhase4AnnouncementDao : AnnouncementDao {
     }
     override fun observeRecentPublishedAnnouncements(limit: Int): Flow<List<AnnouncementEntity>> =
         state.map { list -> list.filter { it.status == "published" }.take(limit) }
+
+    override suspend fun insertAnnouncementReturningId(announcement: AnnouncementEntity): Long {
+        val nextId = if (announcement.id > 0) announcement.id else (state.value.maxOfOrNull { it.id } ?: 0) + 1
+        state.value = state.value + announcement.copy(id = nextId)
+        return nextId.toLong()
+    }
+
+    override suspend fun getByRemoteIdOnce(remoteId: String): AnnouncementEntity? =
+        state.value.firstOrNull { it.remoteId == remoteId }
+
+    override suspend fun setRemoteIdAndSyncStatus(id: Int, remoteId: String, syncStatus: String) {
+        state.value = state.value.map { if (it.id == id) it.copy(remoteId = remoteId, syncStatus = syncStatus) else it }
+    }
+
+    override suspend fun updateSyncStatusByRemoteId(remoteId: String, syncStatus: String) {
+        state.value = state.value.map { if (it.remoteId == remoteId) it.copy(syncStatus = syncStatus) else it }
+    }
+
+    override suspend fun deleteByRemoteId(remoteId: String) {
+        state.value = state.value.filterNot { it.remoteId == remoteId }
+    }
 }
 
 class FakePhase4CacheDao : Phase4CacheDao {

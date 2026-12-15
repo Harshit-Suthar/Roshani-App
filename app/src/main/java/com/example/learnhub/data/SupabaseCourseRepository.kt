@@ -114,6 +114,14 @@ interface CourseRemoteDataSource {
             "Cloud course restoring is not supported by the verified public.courses schema."
         )
     }
+
+    suspend fun upsertCoursePhase3(id: String, input: CoursePhase3Input): SupabaseCourse {
+        throw UnsupportedOperationException("Phase 3 course upsert is not implemented by this data source.")
+    }
+
+    suspend fun updateCoursePhase3(id: String, input: CoursePhase3Input): SupabaseCourse? {
+        throw UnsupportedOperationException("Phase 3 course update is not implemented by this data source.")
+    }
 }
 
 class PostgrestCourseRemoteDataSource : CourseRemoteDataSource {
@@ -234,6 +242,58 @@ class PostgrestCourseRemoteDataSource : CourseRemoteDataSource {
             .decodeList<SupabaseCourse>()
 
         return deletedRows.isNotEmpty()
+    }
+
+    override suspend fun upsertCoursePhase3(id: String, input: CoursePhase3Input): SupabaseCourse {
+        val payload = SupabaseCoursePhase3CreatePayload(
+            id = id,
+            title = input.title,
+            instructor = input.instructor,
+            description = input.description,
+            duration = input.duration,
+            category = input.category,
+            status = input.status,
+            thumbnailUrl = input.thumbnailUrl,
+            instructorId = input.instructorId,
+            enrollmentType = input.enrollmentType
+        )
+        val rows = supabase
+            .from(COURSES_TABLE)
+            .upsert(payload) {
+                select()
+            }
+            .decodeList<SupabaseCourse>()
+        if (rows.isEmpty()) {
+            throw IllegalStateException("Course upsert returned no rows from Supabase. Check RLS policies on public.courses.")
+        }
+        return rows.first()
+    }
+
+    override suspend fun updateCoursePhase3(id: String, input: CoursePhase3Input): SupabaseCourse? {
+        val updatedRows = supabase
+            .from(COURSES_TABLE)
+            .update(
+                {
+                    set("title", input.title)
+                    set("instructor", input.instructor)
+                    set("description", input.description)
+                    set("duration", input.duration)
+                    set("category", input.category)
+                    set("status", input.status)
+                    set("thumbnail_url", input.thumbnailUrl)
+                    set("enrollment_type", input.enrollmentType)
+                    if (input.instructorId != null) {
+                        set("instructor_id", input.instructorId)
+                    }
+                }
+            ) {
+                select()
+                filter {
+                    eq("id", id)
+                }
+            }
+            .decodeList<SupabaseCourse>()
+        return updatedRows.firstOrNull()
     }
 
     private companion object {
@@ -1038,7 +1098,12 @@ class SupabaseCourseRepository(
         duration = duration,
         category = category,
         createdAt = createdAt,
-        syncSource = SYNC_SOURCE_SUPABASE
+        syncSource = SYNC_SOURCE_SUPABASE,
+        status = status?.takeIf { it.isNotBlank() } ?: "published",
+        thumbnailUrl = thumbnailUrl,
+        instructorId = instructorId,
+        enrollmentType = enrollmentType?.takeIf { it.isNotBlank() } ?: "open",
+        updatedAt = com.example.learnhub.sync.ConflictResolver.parseIsoToEpochMs(updatedAt)
     )
 
     companion object {

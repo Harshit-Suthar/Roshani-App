@@ -118,7 +118,8 @@ class Migration12To13Test {
             testDbName
         ).addMigrations(
             LearnHubDatabase.MIGRATION_12_13,
-            LearnHubDatabase.MIGRATION_13_14
+            LearnHubDatabase.MIGRATION_13_14,
+            LearnHubDatabase.MIGRATION_14_15
         ).build()
 
         try {

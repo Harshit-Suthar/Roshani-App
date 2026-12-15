@@ -847,6 +847,9 @@ class Migration11To12Test {
                 composeRule.onAllNodesWithText("Legacy Reconciliation").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithText("Legacy Reconciliation").assertIsDisplayed()
+            // Allow background AdminWorkspaceViewModel local Room fallback queries to settle before closing DB.
+            composeRule.waitForIdle()
+            Thread.sleep(500)
         } finally {
             adminDb.close()
         }

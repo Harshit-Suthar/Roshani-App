@@ -98,6 +98,9 @@ dependencies {
     implementation("androidx.room:room-runtime:$roomVersion")
     ksp("androidx.room:room-compiler:$roomVersion")
 
+    // WorkManager for durable offline-first background sync
+    implementation(libs.androidx.work.runtime.ktx)
+
     // Supabase SDK
     implementation(
         platform("io.github.jan-tennert.supabase:bom:3.5.0")
@@ -115,6 +118,7 @@ dependencies {
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation("androidx.room:room-testing:$roomVersion")
+    androidTestImplementation(libs.androidx.work.testing)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

@@ -25,7 +25,12 @@ interface CourseDao {
             duration = :duration,
             category = :category,
             createdAt = :createdAt,
-            syncSource = :syncSource
+            syncSource = :syncSource,
+            status = COALESCE(:status, status),
+            thumbnailUrl = :thumbnailUrl,
+            instructorId = COALESCE(:instructorId, instructorId),
+            enrollmentType = COALESCE(:enrollmentType, enrollmentType),
+            updatedAt = COALESCE(:updatedAt, updatedAt)
         WHERE id = :courseId
     """)
     suspend fun updateCloudCourseMetadata(
@@ -36,7 +41,12 @@ interface CourseDao {
         duration: String,
         category: String,
         createdAt: String?,
-        syncSource: String
+        syncSource: String,
+        status: String? = null,
+        thumbnailUrl: String? = null,
+        instructorId: String? = null,
+        enrollmentType: String? = null,
+        updatedAt: Long? = null
     ): Int
 
     @Transaction
@@ -59,13 +69,21 @@ interface CourseDao {
                     duration = normalizedCourse.duration,
                     category = normalizedCourse.category,
                     createdAt = normalizedCourse.createdAt ?: existing.createdAt,
-                    syncSource = normalizedCourse.syncSource
+                    syncSource = normalizedCourse.syncSource,
+                    status = normalizedCourse.status,
+                    thumbnailUrl = normalizedCourse.thumbnailUrl ?: existing.thumbnailUrl,
+                    instructorId = normalizedCourse.instructorId ?: existing.instructorId,
+                    enrollmentType = normalizedCourse.enrollmentType,
+                    updatedAt = normalizedCourse.updatedAt ?: existing.updatedAt
                 )
             }
             upsertedCount++
         }
         return upsertedCount
     }
+
+    @Query("SELECT * FROM courses")
+    suspend fun getAllCoursesOnce(): List<CourseEntity>
 
     // Get all active (non-archived) courses
     @Query("""
