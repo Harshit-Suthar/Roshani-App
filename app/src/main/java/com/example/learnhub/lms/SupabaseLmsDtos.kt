@@ -79,7 +79,9 @@ data class SupabaseQuizDto(
     @SerialName("is_published") val isPublished: Boolean = false,
     @SerialName("available_from") val availableFrom: String? = null,
     @SerialName("available_until") val availableUntil: String? = null,
-    @SerialName("created_by") val createdBy: String? = null
+    @SerialName("created_by") val createdBy: String? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
 )
 
 /** Student-safe question DTO: intentionally omits explanation. */
@@ -128,7 +130,9 @@ data class SupabaseAssignmentDto(
     @SerialName("due_at") val dueAt: String? = null,
     @SerialName("max_score") val maxScore: Int = 100,
     @SerialName("is_published") val isPublished: Boolean = false,
-    @SerialName("created_by") val createdBy: String? = null
+    @SerialName("created_by") val createdBy: String? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
 )
 
 @Serializable

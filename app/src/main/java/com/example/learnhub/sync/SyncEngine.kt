@@ -908,6 +908,18 @@ class SyncEngine(
             return ExecutionOutcome.Synced
         }
         val payload = json.decodeFromString<QuizSyncPayload>(op.payloadJson)
+        if (op.operationType == SyncOpType.UPDATE) {
+            val remote = lmsRemote.fetchQuizById(payload.id)
+            if (remote != null) {
+                val remoteMs = ConflictResolver.parseIsoToEpochMs(remote.updatedAt)
+                val check = ConflictResolver.checkOptimisticTimestamp(
+                    op.baseUpdatedAt, remoteMs, remote, "Quiz '${remote.title}'"
+                )
+                if (check is ConflictOutcome.UnresolvedConflict) {
+                    return ExecutionOutcome.Conflict(check.reason, json.encodeToString(remote))
+                }
+            }
+        }
         val saved = lmsRemote.upsertQuiz(
             SupabaseQuizWriteDto(
                 id = payload.id,
@@ -999,6 +1011,18 @@ class SyncEngine(
             return ExecutionOutcome.Synced
         }
         val payload = json.decodeFromString<AssignmentSyncPayload>(op.payloadJson)
+        if (op.operationType == SyncOpType.UPDATE) {
+            val remote = lmsRemote.fetchAssignmentById(payload.id)
+            if (remote != null) {
+                val remoteMs = ConflictResolver.parseIsoToEpochMs(remote.updatedAt)
+                val check = ConflictResolver.checkOptimisticTimestamp(
+                    op.baseUpdatedAt, remoteMs, remote, "Assignment '${remote.title}'"
+                )
+                if (check is ConflictOutcome.UnresolvedConflict) {
+                    return ExecutionOutcome.Conflict(check.reason, json.encodeToString(remote))
+                }
+            }
+        }
         val saved = lmsRemote.upsertAssignment(
             SupabaseAssignmentWriteDto(
                 id = payload.id,
@@ -1202,7 +1226,8 @@ class SyncEngine(
                 enrollmentsSynced++
             }
 
-            // 3. Lesson progress (monotonic merge across devices)
+            // 3. Lesson progress (monotonic merge across devices; preserve unresolved local syncStatus)
+            val unresolvedProgressIds = syncDao.getUnresolvedEntityIds(activeUserId, SyncEntityType.LESSON_PROGRESS).toSet()
             var progressSynced = 0
             for (remote in lmsRemote.fetchMyLessonProgress(activeUserId)) {
                 val existing = database.lessonProgressDao()
@@ -1217,6 +1242,12 @@ class SyncEngine(
                     remoteCompletedAtMs = remoteCompletedAt,
                     remoteLastAccessedMs = remoteLastAccessed
                 )
+                val progressKey = "${remote.courseId}:${remote.lessonId}"
+                val resolvedSyncStatus = if (progressKey in unresolvedProgressIds && existing != null) {
+                    existing.syncStatus
+                } else {
+                    SyncStatus.SYNCED
+                }
                 val lessonNum = existing?.lessonId
                     ?: database.lessonDao().getLessonByIdOnce(remote.lessonId)?.legacyLessonNumber
                     ?: (remote.lessonId.hashCode() and 0x7FFFFFFF)
@@ -1231,7 +1262,7 @@ class SyncEngine(
                         lessonUuid = remote.lessonId,
                         lastAccessedAt = merged.lastAccessedAtMs,
                         completedAt = merged.completedAtMs,
-                        syncStatus = SyncStatus.SYNCED
+                        syncStatus = resolvedSyncStatus
                     )
                 )
                 progressSynced++
@@ -1266,9 +1297,11 @@ class SyncEngine(
                 quizAttemptsSynced++
             }
 
-            // 5. My assignment submissions (server authoritative for grades/feedback)
+            // 5. My assignment submissions (server authoritative for grades/feedback; skip unresolved local edits)
+            val unresolvedSubmissionIds = syncDao.getUnresolvedEntityIds(activeUserId, SyncEntityType.ASSIGNMENT_SUBMISSION).toSet()
             var submissionsSynced = 0
             for (remote in lmsRemote.fetchMySubmissions(activeUserId)) {
+                if (remote.id in unresolvedSubmissionIds) continue
                 val submittedMs = ConflictResolver.parseIsoToEpochMs(remote.submittedAt) ?: clockMs()
                 database.assignmentDao().upsertSubmission(
                     AssignmentSubmissionEntity(
@@ -1375,6 +1408,14 @@ class SyncEngine(
                 val remote = json.decodeFromString<SupabaseLessonDto>(serverJson)
                 database.lessonDao().upsertLesson(remote.toEntity(SyncStatus.SYNCED))
             }
+            SyncEntityType.QUIZ -> {
+                val remote = json.decodeFromString<SupabaseQuizDto>(serverJson)
+                database.quizDao().upsertQuiz(remote.toEntity(SyncStatus.SYNCED))
+            }
+            SyncEntityType.ASSIGNMENT -> {
+                val remote = json.decodeFromString<SupabaseAssignmentDto>(serverJson)
+                database.assignmentDao().upsertAssignment(remote.toEntity(SyncStatus.SYNCED))
+            }
             SyncEntityType.ANNOUNCEMENT -> {
                 val remote = json.decodeFromString<SupabaseAnnouncementDto>(serverJson)
                 val existing = database.announcementDao().getByRemoteIdOnce(remote.id)
@@ -1468,7 +1509,8 @@ class SyncEngine(
         availableFrom = ConflictResolver.parseIsoToEpochMs(availableFrom),
         availableUntil = ConflictResolver.parseIsoToEpochMs(availableUntil),
         createdByUserId = createdBy,
-        updatedAt = clockMs(),
+        createdAt = ConflictResolver.parseIsoToEpochMs(createdAt) ?: 0L,
+        updatedAt = ConflictResolver.parseIsoToEpochMs(updatedAt) ?: 0L,
         syncStatus = syncStatus
     )
 
@@ -1482,7 +1524,8 @@ class SyncEngine(
         maxScore = maxScore,
         isPublished = isPublished,
         createdByUserId = createdBy,
-        updatedAt = clockMs(),
+        createdAt = ConflictResolver.parseIsoToEpochMs(createdAt) ?: 0L,
+        updatedAt = ConflictResolver.parseIsoToEpochMs(updatedAt) ?: 0L,
         syncStatus = syncStatus
     )
 

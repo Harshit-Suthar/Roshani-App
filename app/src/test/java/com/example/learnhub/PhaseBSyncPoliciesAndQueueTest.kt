@@ -121,7 +121,23 @@ class PhaseBSyncPoliciesAndQueueTest {
             remoteSnapshot = "server-v2",
             entityLabel = "Course 'Kotlin'"
         )
-        assertTrue(noBase is ConflictOutcome.ProceedLocal)
+        assertTrue(noBase is ConflictOutcome.UnresolvedConflict)
+
+        val zeroBase = ConflictResolver.checkOptimisticTimestamp(
+            baseLocalUpdatedAtMs = 0L,
+            remoteUpdatedAtMs = 1_700_000_005_000L,
+            remoteSnapshot = "server-v2",
+            entityLabel = "Course 'Kotlin'"
+        )
+        assertTrue(zeroBase is ConflictOutcome.UnresolvedConflict)
+
+        val noRemoteTs = ConflictResolver.checkOptimisticTimestamp(
+            baseLocalUpdatedAtMs = 1_700_000_000_000L,
+            remoteUpdatedAtMs = null,
+            remoteSnapshot = "server-v2",
+            entityLabel = "Course 'Kotlin'"
+        )
+        assertTrue(noRemoteTs is ConflictOutcome.UnresolvedConflict)
     }
 
     @Test

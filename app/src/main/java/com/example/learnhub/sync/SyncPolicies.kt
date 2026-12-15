@@ -149,8 +149,8 @@ object ConflictResolver {
     }
 
     /**
-     * Optimistic timestamp check for mutable shared content (Courses, Sections, Lessons, Assignments, Announcements).
-     * Never silently overwrites newer remote changes made by another authorized user!
+     * Optimistic timestamp check for mutable shared content (Courses, Sections, Lessons, Quizzes, Assignments, Announcements).
+     * Never silently overwrites remote changes — including when version metadata is missing or invalid.
      */
     fun <T> checkOptimisticTimestamp(
         baseLocalUpdatedAtMs: Long?,
@@ -158,8 +158,17 @@ object ConflictResolver {
         remoteSnapshot: T,
         entityLabel: String
     ): ConflictOutcome<T> {
-        if (remoteUpdatedAtMs == null || baseLocalUpdatedAtMs == null) {
-            return ConflictOutcome.ProceedLocal("No conflicting server version timestamp detected.")
+        if (baseLocalUpdatedAtMs == null || baseLocalUpdatedAtMs <= 0L) {
+            return ConflictOutcome.UnresolvedConflict(
+                serverSnapshot = remoteSnapshot,
+                reason = "$entityLabel cannot be overwritten safely because local base version timestamp is missing."
+            )
+        }
+        if (remoteUpdatedAtMs == null || remoteUpdatedAtMs <= 0L) {
+            return ConflictOutcome.UnresolvedConflict(
+                serverSnapshot = remoteSnapshot,
+                reason = "$entityLabel cannot be overwritten safely because server version timestamp is missing."
+            )
         }
         // 1-second tolerance for clock skew / Postgres timestamp formatting
         return if (remoteUpdatedAtMs > baseLocalUpdatedAtMs + 1_000L) {

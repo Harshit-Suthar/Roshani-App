@@ -287,6 +287,33 @@ class PhaseBSyncInstrumentedTest {
     }
 
     @Test
+    fun missingVersionMetadata_flagsConflict_andManualRetryResetsQueue() = runBlocking {
+        val baseTime = 1_700_000_000_000L
+        val localCourse = CourseEntity(
+            id = "c-missing-ts", title = "Local Safe Edit", instructor = "Alice",
+            description = "D", duration = "4 Weeks", category = "CS", updatedAt = baseTime
+        )
+        db.courseDao().insertCourse(localCourse)
+        // Remote exists with missing updatedAt -> must NOT silently overwrite!
+        courseRemote.courses["c-missing-ts"] = SupabaseCourse(
+            id = "c-missing-ts", title = "Remote No Timestamp", instructor = "Admin",
+            description = "D", duration = "4 Weeks", category = "CS", updatedAt = null
+        )
+
+        val op = engine.enqueueCourseUpsert(userA, emailA, localCourse, isCreate = false, baseUpdatedAt = baseTime)
+        val run = engine.processPendingOperations(userA)
+        assertEquals(1, run.conflicted)
+        assertEquals(SyncOpStatus.CONFLICT, db.syncOperationDao().getByIdOnce(op.id)?.status)
+        assertEquals("Remote No Timestamp", courseRemote.courses["c-missing-ts"]?.title)
+
+        // Reviewed local retry resets operation back to PENDING with retryCount = 0
+        assertTrue(engine.resolveConflictRetryLocal(op.id, userA))
+        val reset = db.syncOperationDao().getByIdOnce(op.id)!!
+        assertEquals(SyncOpStatus.PENDING, reset.status)
+        assertEquals(0, reset.retryCount)
+    }
+
+    @Test
     fun workManager_enqueuesConnectedUniqueSyncWorker() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val config = Configuration.Builder()
