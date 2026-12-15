@@ -47,7 +47,9 @@
 - **Path A (Fresh Baseline):** Replays Phase 1 fresh → Phase 2 → Phase 3 → Phase 4 → Phase B → **Phase B.2**, then executes Phase 3, Phase 4, Phase A2, Phase B, and **Phase B.2** verification scripts.
 - **Path B (Legacy Upgrade):** Replays Phase 1 legacy → Phase 2 → legacy seed → Phase 3 → Phase 4 → Phase B → **Phase B.2**, **re-runs** Phase 3, Phase 4, Phase B, and **Phase B.2** for idempotency, then executes legacy preservation, Phase 3, Phase 4, Phase A2, Phase B, and **Phase B.2** verification scripts.
 
-## Local PostgreSQL Availability
+## Local PostgreSQL Availability & CI Verification
 - `docker`: **not installed** locally.
 - `psql`: **not installed** locally.
-- SQL verification therefore relies on **GitHub Actions CI** on ephemeral runners. (CI run status for the pushed Phase B.2 commit is recorded in `PHASE_B2_FINAL_REPORT.md`.)
+- **GitHub Actions CI (ephemeral PostgreSQL):** **PASS** — Run [`49493173883`](https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49493173883) on commit `3b4256a2ed67538a1efc99dc869c131cbdb1cb5d`:
+  - **Path A (Fresh Baseline):** job [`152364587997`](https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49493173883/job/152364587997) — **success** (`20261217000001_phase_b2_atomic_quiz_options.sql` + `phase_b2_atomic_quiz_options_verification.sql` + all prior Phase 3/4/A2/B checks).
+  - **Path B (Legacy Upgrade + Idempotency Re-run):** job [`152364588490`](https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49493173883/job/152364588490) — **success** (legacy preservation + consecutive re-run idempotency + all Phase 3/4/A2/B/B.2 checks).

@@ -12,7 +12,7 @@
 | **Instrumented tests (Full Suite)** | `.\gradlew.bat :app:connectedDebugAndroidTest --console=plain` (`Medium_Phone(AVD) - 17`, `emulator-5554`) | **71/72** | `1` failure: new test `b104_atomicQuizOptionsRpc_passesScope_handlesFailureAndRetry` asserted `1` RPC call instead of `2` (initial failed call + manual retry call). All 60 pre-existing tests and 11/12 sync tests passed. |
 | **Instrumented tests (Targeted Re-run after assertion fix)** | `.\gradlew.bat :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.learnhub.PhaseBSyncInstrumentedTest --console=plain` | **PASS** | `12/12` passed (`0` failures, `0` errors, `0` skipped; zero production code changed between runs) |
 | **Local PostgreSQL SQL replay** | N/A | **UNAVAILABLE** | Neither `docker` nor `psql` is installed locally |
-| **GitHub Actions Dual-Path SQL CI** | `.github/workflows/database-rls-verification.yml` | **PENDING PUSH** | Updated after commit & push in `PHASE_B2_FINAL_REPORT.md` |
+| **GitHub Actions Dual-Path SQL CI** | `.github/workflows/database-rls-verification.yml` (Run [`49493173883`](https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49493173883), commit `3b4256a2ed67538a1efc99dc869c131cbdb1cb5d`) | **PASS** | Path A (job `152364587997`): **success**; Path B (job `152364588490`): **success** (incl. B.2 atomic quiz options RPC & idempotency re-run) |
 | **Live Supabase staging integration** | N/A | **BLOCKED (Env)** | No non-production staging project configured; production `kwglzrrtjukqjdwzcprn` untouched |
 
 ## Unit Test Breakdown (`app/build/test-results/testDebugUnitTest/`)
@@ -46,4 +46,5 @@
 
 ## Honest Caveats
 - The full instrumented test run (`71/72`) was followed by a targeted re-run of `PhaseBSyncInstrumentedTest` (`12/12`) after fixing only the `b104` expected-call-count assertion; no production code was modified between those two runs, and all 60 other instrumented tests passed in the full run.
-- New SQL migration `20261217000001_phase_b2_atomic_quiz_options.sql` could not be executed locally because Docker and `psql` are absent; check GitHub Actions CI status in `PHASE_B2_FINAL_REPORT.md`.
+- New SQL migration `20261217000001_phase_b2_atomic_quiz_options.sql` could not be executed locally because Docker and `psql` are absent; it was verified on ephemeral PostgreSQL via GitHub Actions CI run [`49493173883`](https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49493173883) (Path A & Path B both **success**).
+- Note: the subsequent documentation-only commit recording CI run `49493173883` does not alter SQL/workflow paths and does not re-trigger the path-filtered SQL workflow.

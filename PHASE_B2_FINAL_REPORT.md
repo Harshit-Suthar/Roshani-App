@@ -42,7 +42,9 @@ See [`docs/PHASE_B2_TEST_REPORT.md`](docs/PHASE_B2_TEST_REPORT.md).
   - Full run: **71/72** (`1` assertion typo in new `b104` test expecting `1` RPC call instead of `2` across fail + retry).
   - Targeted re-run of `PhaseBSyncInstrumentedTest` after fixing only that assertion: **12/12** passed (`0` fail, `0` err, `0` skip).
 - Local PostgreSQL (`docker`/`psql`): **UNAVAILABLE** locally.
-- GitHub Actions CI for `20261217000001_phase_b2_atomic_quiz_options.sql`: **PENDING PUSH** (to be checked immediately after push; `gh` CLI is not installed locally).
+- GitHub Actions CI for `20261217000001_phase_b2_atomic_quiz_options.sql`: **PASS** — Run [`49493173883`](https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49493173883) on commit `3b4256a2ed67538a1efc99dc869c131cbdb1cb5d`:
+  - **Path A (Fresh Baseline):** job [`152364587997`](https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49493173883/job/152364587997) — **success** (Phase 1→2→3→4→B→B.2 replay + Phase 3/4/A2/B/B.2 verification scripts).
+  - **Path B (Legacy Upgrade + Idempotency Re-run):** job [`152364588490`](https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49493173883/job/152364588490) — **success** (Legacy Phase 1→2→seed→3→4→B→B.2→idempotency re-run + Legacy preservation + Phase 3/4/A2/B/B.2 verification scripts).
 
 ## G. Seven-Module Regression Matrix
 See [`docs/PHASE_B2_SEVEN_MODULE_REGRESSION_MATRIX.md`](docs/PHASE_B2_SEVEN_MODULE_REGRESSION_MATRIX.md).
@@ -58,6 +60,6 @@ See [`docs/PHASE_B2_SEVEN_MODULE_REGRESSION_MATRIX.md`](docs/PHASE_B2_SEVEN_MODU
 - **Documentation:** `PHASE_B2_FINAL_REPORT.md`, `docs/PHASE_B2_DEFECT_REMEDIATION.md`, `docs/PHASE_B2_SYNC_RELIABILITY_AUDIT.md`, `docs/PHASE_B2_DATABASE_MIGRATION.md`, `docs/PHASE_B2_TEST_REPORT.md`, `docs/PHASE_B2_SEVEN_MODULE_REGRESSION_MATRIX.md`.
 
 ## J. Final Verdict
-All 5 B1 code defects (**B1-04**, **B1-05**, **B1-06**, **B1-09**, **B1-10**) plus 2 audit findings (**B2-A1**, **B2-A2**) are implemented and verified by JVM unit tests, Deno checks/tests, Android lint, debug build, and instrumented tests on `emulator-5554`. Because local PostgreSQL is unavailable and live GitHub Actions CI verification of the new B.2 SQL migration has not yet been confirmed (and no staging Supabase project exists), the honest verdict at this point is:
+All 5 B1 code defects (**B1-04**, **B1-05**, **B1-06**, **B1-09**, **B1-10**) plus 2 audit findings (**B2-A1**, **B2-A2**) are implemented and verified by JVM unit tests (`58/58`), Deno checks (`9/9`) and tests (`28/28`), Android lint (`0` errors, `39` warnings), debug APK build, instrumented tests on `emulator-5554` (full run `71/72` + `PhaseBSyncInstrumentedTest` `12/12` re-run after assertion fix), and dual-path ephemeral PostgreSQL GitHub Actions CI (run `49493173883`, Path A & Path B both **success**). Because no non-production Supabase staging project exists (**B1-12** external blocker), live Android-to-Supabase staging verification remains blocked, so the honest verdict is:
 
 PHASE B.2 PARTIALLY COMPLETED
