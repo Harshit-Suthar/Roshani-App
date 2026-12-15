@@ -1,20 +1,22 @@
 # Phase A — Phase 1→4 Migration Readiness & Collision Audit
 
-- **Branch:** `phase-a-database-baseline-verification` (`0d309ce`)
-- **Production Project Inspected (Read-Only):** `kwglzrrtjukqjdwzcprn`
-- **SQL Runtime Replay Status:** **BLOCKED** (local `docker`, `psql`, and `pg_dump` are unavailable in this environment; no production/staging writes permitted)
+- **Branch:** `phase-a-database-baseline-verification` (`0d309ce`) — **Remediated in Phase A2:** `phase-a2-database-security-remediation` (`687f110`)
+- **Production Project Inspected (Read-Only):** `kwglzrrtjukqjdwzcprn` (untouched)
+- **SQL Runtime Replay Status:** **PASSED in Ephemeral GitHub Actions CI** — Run [`49473034934`](https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49473034934) (`Path A` fresh baseline replay: `success`; `Path B` legacy Phase 1+2 upgrade + Phase 3/4 idempotency re-run: `success`). Local `docker`/`psql`/`pg_dump` remain unavailable on this Windows host.
 
 ---
 
 ## 1. Chronological Migration Inventory
 
-| # | Migration | Live Status | Static Notes |
+| # | Migration | Live Status | Phase A2 Remediation & CI Status |
 | --- | --- | --- | --- |
-| 0 | Phase 1 baseline (not in git) | Present live | Exported read-only in `docs/DATABASE_BASELINE_AND_VERIFICATION.md` |
-| 1 | `20261211000001_phase2_auth_security.sql` | Applied | Synced with production |
-| 2 | `20261211000002_phase2_security_hardening.sql` | Applied | Synced with production |
-| 3 | `20261214000001_phase3_core_learning.sql` | Not applied | **BLOCKED for production upgrade** due to 2 schema collisions + legacy policy leaks |
-| 4 | `20261215000001_phase4_admin_faculty.sql` | Not applied | Depends on Phase 3 `announcements`, `lesson_progress`, `course_enrollments`, `quiz_attempts`, `courses.instructor_id` |
+| 0 | Phase 1 baseline (not in git) | Present live | Exported in `docs/DATABASE_BASELINE_AND_VERIFICATION.md`; modeled in CI fixtures `phase1_fresh_baseline.sql` & `phase1_legacy_prod_baseline.sql` |
+| 1 | `20261211000001_phase2_auth_security.sql` | Applied | Synced with production; replayed on Path A & Path B (`success`) |
+| 2 | `20261211000002_phase2_security_hardening.sql` | Applied | Synced with production; replayed on Path A & Path B (`success`) |
+| 3 | `20261214000001_phase3_core_learning.sql` | Not applied | **REMEDIATED & CI-VERIFIED** — explicit `announcements` upgrade, `lesson_progress` → `lesson_progress_legacy_v1` archive rename, exact legacy policy drops, `handle_new_user()` ACL revocation |
+| 4 | `20261215000001_phase4_admin_faculty.sql` | Not applied | **REMEDIATED & CI-VERIFIED** — `can_manage_course()` excludes `REVIEWER` even with batch membership, `announcements_faculty_assigned_select`, `trg_prevent_unauthorized_course_owner_change` |
+
+> All Phase A blockers documented below were fixed in `phase-a2-database-security-remediation` and verified in CI run [`49473034934`](https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49473034934). See `docs/PHASE_A2_DATABASE_REMEDIATION.md` and `docs/PHASE_A2_RLS_VERIFICATION.md`. Production `kwglzrrtjukqjdwzcprn` has **not** been modified yet.
 
 ---
 

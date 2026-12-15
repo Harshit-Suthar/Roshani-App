@@ -1,7 +1,7 @@
 # Roshani LMS — Database Baseline Export & Verification
 
 - **Project:** `Roshani App` (`kwglzrrtjukqjdwzcprn`, production, read-only inspection only)
-- **Branch Audited:** `phase-a-database-baseline-verification` (base commit `0d309ce`)
+- **Branch Audited:** `phase-a-database-baseline-verification` (base `0d309ce`, snapshot `de6bd8b`); **Remediated on:** `phase-a2-database-security-remediation` (`687f110`)
 - **Export Method:** Read-only metadata inspection via `supabase db query --remote --read-only` against PostgreSQL system catalogs (`information_schema.columns`, `pg_constraint`, `pg_indexes`, `pg_policies`, `pg_trigger`, `pg_proc`, `pg_class.relacl`, `pg_attribute.attacl`). No DDL, DML, or production mutations were executed.
 
 ---
@@ -10,15 +10,15 @@
 
 | Order | Migration File | Source Control | Live Production (`kwglzrrtjukqjdwzcprn`) |
 | --- | --- | --- | --- |
-| 0 | *(Phase 1 baseline provisioned manually)* | **Missing** (exported read-only below) | Present live |
+| 0 | *(Phase 1 baseline provisioned manually)* | Captured in CI fixtures (`supabase/tests/fixtures/phase1_fresh_baseline.sql` & `phase1_legacy_prod_baseline.sql`) | Present live |
 | 1 | `20261211000001_phase2_auth_security.sql` | Present | Applied (`Local == Remote`) |
 | 2 | `20261211000002_phase2_security_hardening.sql` | Present | Applied (`Local == Remote`) |
-| 3 | `20261214000001_phase3_core_learning.sql` | Present | **Not applied** (blocked by schema collisions below) |
-| 4 | `20261215000001_phase4_admin_faculty.sql` | Present | **Not applied** |
+| 3 | `20261214000001_phase3_core_learning.sql` | Present (**remediated in Phase A2**) | **Not applied** (awaiting explicit release approval; verified on ephemeral CI) |
+| 4 | `20261215000001_phase4_admin_faculty.sql` | Present (**remediated in Phase A2**) | **Not applied** (awaiting explicit release approval; verified on ephemeral CI) |
 
-Existing migration timestamps have been preserved intact. A Phase 1 migration file has **not** been inserted into `supabase/migrations/` yet because:
-1. It could not be replay-tested against a disposable empty PostgreSQL database in this environment (`docker`, `psql`, and `pg_dump` are not installed).
-2. Live `public.announcements` and `public.lesson_progress` already conflict with Phase 3's `CREATE TABLE IF NOT EXISTS` statements, so reconciling the migration history requires an explicit design decision and staging replay first.
+Existing migration timestamps have been preserved intact. A Phase 1 migration file is intentionally **not** inserted into `supabase/migrations/` (to preserve history compatibility with live production where Phase 1 already exists), while reproducible Path A (fresh) and Path B (legacy production upgrade) replay verification is automated in `.github/workflows/database-rls-verification.yml`.
+
+> **Phase A2 Update (`687f110`):** Both replay paths are now verified **`success`** on ephemeral GitHub Actions Supabase PostgreSQL runners (`https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49473034934`). See `docs/PHASE_A2_DATABASE_REMEDIATION.md` and `docs/PHASE_A2_RLS_VERIFICATION.md`.
 
 ---
 
