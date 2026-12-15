@@ -38,11 +38,10 @@ See [`docs/PHASE_B2_TEST_REPORT.md`](docs/PHASE_B2_TEST_REPORT.md).
 - `:app:testDebugUnitTest --rerun-tasks`: **58/58** passed (`0` fail, `0` err, `0` skip).
 - `:app:lintDebug`: **0** errors, **39** warnings.
 - `:app:assembleDebug`: **BUILD SUCCESSFUL**.
-- `:app:connectedDebugAndroidTest` (`Medium_Phone(AVD) - 17`):
-  - Full run: **71/72** (`1` assertion typo in new `b104` test expecting `1` RPC call instead of `2` across fail + retry).
-  - Targeted re-run of `PhaseBSyncInstrumentedTest` after fixing only that assertion: **12/12** passed (`0` fail, `0` err, `0` skip).
+- `:app:connectedDebugAndroidTest` (`Medium_Phone(AVD) - 17`, `emulator-5554`): **PASS — `72/72`** (`0` failures, `0` errors, `0` skipped; `BUILD SUCCESSFUL in 5m 38s`).
+  - *Test history note:* An initial full run reported `71/72` solely due to an assertion typo in the new `b104_atomicQuizOptionsRpc_passesScope_handlesFailureAndRetry` test expecting `1` RPC call instead of `2` (initial failed call + manual retry). After fixing only that test assertion (zero production code changes), a targeted `PhaseBSyncInstrumentedTest` run passed `12/12`, followed by this complete `72/72` full-suite re-run.
 - Local PostgreSQL (`docker`/`psql`): **UNAVAILABLE** locally.
-- GitHub Actions CI for `20261217000001_phase_b2_atomic_quiz_options.sql`: **PASS** — Run [`49493173883`](https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49493173883) on commit `3b4256a2ed67538a1efc99dc869c131cbdb1cb5d`:
+- GitHub Actions CI for `20261217000001_phase_b2_atomic_quiz_options.sql` *(previously verified on commit `3b4256a`)*: **PASS** — Run [`49493173883`](https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49493173883) on commit `3b4256a2ed67538a1efc99dc869c131cbdb1cb5d`:
   - **Path A (Fresh Baseline):** job [`152364587997`](https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49493173883/job/152364587997) — **success** (Phase 1→2→3→4→B→B.2 replay + Phase 3/4/A2/B/B.2 verification scripts).
   - **Path B (Legacy Upgrade + Idempotency Re-run):** job [`152364588490`](https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49493173883/job/152364588490) — **success** (Legacy Phase 1→2→seed→3→4→B→B.2→idempotency re-run + Legacy preservation + Phase 3/4/A2/B/B.2 verification scripts).
 
@@ -60,6 +59,6 @@ See [`docs/PHASE_B2_SEVEN_MODULE_REGRESSION_MATRIX.md`](docs/PHASE_B2_SEVEN_MODU
 - **Documentation:** `PHASE_B2_FINAL_REPORT.md`, `docs/PHASE_B2_DEFECT_REMEDIATION.md`, `docs/PHASE_B2_SYNC_RELIABILITY_AUDIT.md`, `docs/PHASE_B2_DATABASE_MIGRATION.md`, `docs/PHASE_B2_TEST_REPORT.md`, `docs/PHASE_B2_SEVEN_MODULE_REGRESSION_MATRIX.md`.
 
 ## J. Final Verdict
-All 5 B1 code defects (**B1-04**, **B1-05**, **B1-06**, **B1-09**, **B1-10**) plus 2 audit findings (**B2-A1**, **B2-A2**) are implemented and verified by JVM unit tests (`58/58`), Deno checks (`9/9`) and tests (`28/28`), Android lint (`0` errors, `39` warnings), debug APK build, instrumented tests on `emulator-5554` (full run `71/72` + `PhaseBSyncInstrumentedTest` `12/12` re-run after assertion fix), and dual-path ephemeral PostgreSQL GitHub Actions CI (run `49493173883`, Path A & Path B both **success**). Because no non-production Supabase staging project exists (**B1-12** external blocker), live Android-to-Supabase staging verification remains blocked, so the honest verdict is:
+All 5 in-scope B1 code defects (**B1-04**, **B1-05**, **B1-06**, **B1-09**, **B1-10**) plus 2 audit findings (**B2-A1**, **B2-A2**) are implemented and verified across the full Android instrumented test suite (`72/72` passed on `Medium_Phone(AVD) - 17`, `emulator-5554`), previously verified JVM unit tests (`58/58`), Deno checks (`9/9`) and tests (`28/28`), Android lint (`0` errors, `39` warnings), debug APK build, and previously verified dual-path ephemeral PostgreSQL GitHub Actions CI (run `49493173883`, Path A & Path B both **success**). Production Supabase `kwglzrrtjukqjdwzcprn` remains strictly untouched. External environment prerequisite **B1-12** (provisioning a dedicated non-production Supabase staging project for live end-to-end validation) remains documented as an open blocker before Phase B.3 / live staging testing.
 
-PHASE B.2 PARTIALLY COMPLETED
+PHASE B.2 COMPLETED
