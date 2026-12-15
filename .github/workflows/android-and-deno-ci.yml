@@ -1,0 +1,139 @@
+name: Android & Deno Verification
+
+on:
+  push:
+    branches:
+      - main
+      - "integration/**"
+      - "fix/**"
+      - "ci/**"
+      - "feat/**"
+  pull_request:
+    branches:
+      - main
+      - "integration/**"
+  workflow_dispatch:
+
+concurrency:
+  group: android-deno-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  deno-verification:
+    name: Deno Type Check & Edge Function Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Deno on temporary runner
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Deno type check (shared modules & Edge Functions)
+        run: |
+          deno check \
+            supabase/functions/_shared/*.ts \
+            supabase/functions/*/index.ts
+
+      - name: Run Deno Edge Function security & unit tests
+        run: |
+          deno test --allow-env --reporter=pretty \
+            supabase/functions/_shared/crypto_test.ts \
+            supabase/functions/_shared/security_functions_test.ts \
+            supabase/functions/_shared/phase4_admin_faculty_test.ts
+
+  android-build-and-unit-tests:
+    name: Android JVM Tests, Lint & Debug Build
+    runs-on: ubuntu-latest
+    env:
+      # Placeholder non-production BuildConfig values so app/build.gradle.kts compiles without prod credentials.
+      SUPABASE_URL: https://ci-placeholder.supabase.co
+      SUPABASE_PUBLISHABLE_KEY: ci-placeholder-publishable-key
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 25 (matching Gradle daemon toolchain)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
+      - name: Run Android JVM unit tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Run Android Lint
+        run: ./gradlew :app:lintDebug --no-daemon --stacktrace
+
+      - name: Build Android Debug & AndroidTest APKs
+        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --stacktrace
+
+      - name: Upload Android unit test and lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-unit-and-lint-reports
+          if-no-files-found: ignore
+          path: |
+            app/build/reports/tests/
+            app/build/reports/lint-results-debug.*
+            app/build/outputs/apk/debug/
+
+  android-instrumented-tests:
+    name: Android Instrumented Tests (Emulator Runner)
+    runs-on: ubuntu-latest
+    needs: android-build-and-unit-tests
+    env:
+      SUPABASE_URL: https://ci-placeholder.supabase.co
+      SUPABASE_PUBLISHABLE_KEY: ci-placeholder-publishable-key
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 25 (matching Gradle daemon toolchain)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
+      - name: Enable KVM for Android emulator on GitHub-hosted Linux runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run Android instrumented tests on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace
+
+      - name: Upload Android instrumented test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-instrumented-test-reports
+          if-no-files-found: ignore
+          path: app/build/reports/androidTests/
