@@ -1,42 +1,39 @@
-# Phase B.3 — Migration Inventory & Staging Deployment Plan
+# Phase B.3 — Migration Inventory & Staging Deployment Results
 
-## 1. Deployment Status: **PENDING STAGING PROVISIONING (NOT EXECUTED)**
+## 1. Deployment Status: **APPLIED & VERIFIED ON STAGING (`jnkvtexlalmgmgmjnvec`)**
 - Production (`kwglzrrtjukqjdwzcprn`) was **NOT** touched.
-- No separate staging database exists yet, so **0** migrations were deployed to staging in Phase B.3.
-- All 6 migrations plus the Phase 1 fresh baseline were previously verified on ephemeral PostgreSQL via GitHub Actions CI run [`49493173883`](https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49493173883) (Path A job `152364587997` and Path B job `152364588490`, both **success**).
+- Initial staging state verified empty (`public_table_count = 0`, 0 applied migrations).
+- Final staging state verified: **all 6 migrations `Local == Remote`**, **`29/29` public tables with RLS enabled (`rowsecurity = true`)**.
+- **Duplicate / conflicting versions:** None.
 
-## 2. Complete Chronological Migration Inventory
+## 2. Deployment Incident & Safe Recovery Note
+1. `phase1_fresh_baseline.sql` applied cleanly (`courses`, `profiles`).
+2. `supabase db push --remote=jnkvtexlalmgmgmjnvec --yes` applied `20261211000001` and `20261211000002`, then hit a transient `effect/sql/SqlError: Connection error` inside `20261214000001_phase3_core_learning.sql` at statement 123 (`CREATE TRIGGER trg_quizzes_updated_at`).
+3. Because the migration is transactional, zero partial Phase 3 tables were committed. However, the dropped connection left orphaned `idle in transaction` session PID **`11542`** holding a DDL lock on staging.
+4. PID `11542` was diagnosed via `pg_stat_activity` and cleanly terminated (`pg_terminate_backend(11542)` → `true`; confirmed zero lingering transactions).
+5. Remaining 4 migrations (`20261214000001` through `20261217000001`) were applied atomically one file at a time via `supabase db query --remote=jnkvtexlalmgmgmjnvec --yes --file` and recorded in `supabase_migrations.schema_migrations` only after each succeeded (`38s` total).
 
-| Order | Filename | Version | Purpose | Dependencies | Fresh DB? | Legacy Upgrade? | Destructive SQL Scan | Staging Status |
-|---|---|---|---|---|---|---|---|---|
-| 0 *(fresh only)* | `supabase/tests/fixtures/phase1_fresh_baseline.sql` | Fixture | Provisions Phase 1 base tables (`profiles`, `courses`, `announcements`) on an empty database | `auth.users` | **Yes** | No *(use `phase1_legacy_prod_baseline.sql` only in upgrade tests)* | None | PENDING |
-| 1 | `20261211000001_phase2_auth_security.sql` | `20261211000001` | Phase 2 RLS integrity, role constraints (`Student`/`Instructor`/`Faculty`/`Admin`), non-recursive `SECURITY DEFINER` helpers, `oauth_csrf_states`, `email_otp_challenges`, `auth_lockouts`, `encrypted_auth_tokens`, `auth_security_audit_logs` | Phase 1 `profiles` | Yes | Yes | `DROP CONSTRAINT IF EXISTS profiles_role_check` (replaced immediately) | PENDING |
-| 2 | `20261211000002_phase2_security_hardening.sql` | `20261211000002` | Token rotation/reuse columns, `auth_rate_limits`, atomic RPCs for OAuth CSRF consumption, refresh-token rotation, brute-force lockout updates, OTP challenge rate/attempt limits, IP sliding-window rate limiting | `20261211000001` | Yes | Yes | Row-level `DELETE FROM public.auth_lockouts WHERE subject_key = v_subject_key` inside unlock RPC (runtime DML, not DDL) | PENDING |
-| 3 | `20261214000001_phase3_core_learning.sql` | `20261214000001` | Phase 3 LMS schema (`course_sections`, `lessons`, `lesson_resources`, `course_enrollments`, `lesson_progress`, `quizzes`, `quiz_questions`, `quiz_options`, `quiz_attempts`, `assignments`, `assignment_submissions`, `announcements` extensions) + **integrated Phase A2 remediation** (collisions, RLS, triggers, column grants) | Phase 1 + Phase 2 | Yes | Yes *(idempotent re-run verified)* | None | PENDING |
-| 4 | `20261215000001_phase4_admin_faculty.sql` | `20261215000001` | Phase 4 Admin/Faculty schema (`faculty_course_assignments`, `batches`, `batch_memberships`, `course_oversight_metadata`, `announcement_oversight`, `management_notifications`, `admin_organization_settings`, `course_categories`) + **integrated Phase A2 remediation** (`REVIEWER` read-only enforcement, ownership protection) | Phase 1–3 | Yes | Yes *(idempotent re-run verified)* | None | PENDING |
-| 5 | `20261216000001_phase_b_sync_idempotency.sql` | `20261216000001` | Adds `client_request_id` + partial unique indexes on `quiz_attempts` and `assignment_submissions`; adds `submit_quiz_attempt_idempotent(UUID, JSONB, TEXT)` RPC; column-level `INSERT (client_request_id)` grant | Phase 3 | Yes | Yes *(idempotent re-run verified)* | None | PENDING |
-| 6 | `20261217000001_phase_b2_atomic_quiz_options.sql` | `20261217000001` | Adds transactional `SECURITY DEFINER` RPC `public.replace_quiz_options(UUID, UUID, UUID, JSONB)` with `can_manage_course` check, cross-quiz/course scope checks, pre-delete payload validation, row lock, and `REVOKE ALL FROM PUBLIC, anon` | Phase 3 + Phase 4 | Yes | Yes *(idempotent re-run verified)* | Row-level `DELETE FROM public.quiz_options` inside atomic validated RPC (runs only after validation passes; rolls back on error) | PENDING |
+## 3. Complete Chronological Migration Inventory
 
-**Duplicate / conflicting versions:** None (`20261211000001`, `20261211000002`, `20261214000001`, `20261215000001`, `20261216000001`, `20261217000001` are strictly increasing and unique).
-**Note:** Phase A2 remediation fixes are integrated directly inside `20261214000001` and `20261215000001` — there is no standalone Phase A2 migration file.
+| Order | Filename | Version | Purpose | Fresh DB? | Legacy Upgrade? | Live Staging Status |
+|---|---|---|---|---|---|---|
+| 0 *(fresh fixture)* | `supabase/tests/fixtures/phase1_fresh_baseline.sql` | Fixture | Provisions Phase 1 base tables (`profiles`, `courses`) + `handle_new_user` trigger on empty DB | Yes | No | **APPLIED** |
+| 1 | `20261211000001_phase2_auth_security.sql` | `20261211000001` | Phase 2 RLS integrity, role checks, non-recursive `SECURITY DEFINER` helpers, security tables | Yes | Yes | **APPLIED (`Local == Remote`)** |
+| 2 | `20261211000002_phase2_security_hardening.sql` | `20261211000002` | Token rotation/reuse columns, `auth_rate_limits`, atomic auth security RPCs | Yes | Yes | **APPLIED (`Local == Remote`)** |
+| 3 | `20261214000001_phase3_core_learning.sql` | `20261214000001` | Phase 3 LMS schema + integrated Phase A2 remediations | Yes | Yes | **APPLIED (`Local == Remote`)** |
+| 4 | `20261215000001_phase4_admin_faculty.sql` | `20261215000001` | Phase 4 Admin/Faculty schema + integrated Phase A2 remediations | Yes | Yes | **APPLIED (`Local == Remote`)** |
+| 5 | `20261216000001_phase_b_sync_idempotency.sql` | `20261216000001` | `client_request_id`, partial unique indexes, `submit_quiz_attempt_idempotent` RPC | Yes | Yes | **APPLIED (`Local == Remote`)** |
+| 6 | `20261217000001_phase_b2_atomic_quiz_options.sql` | `20261217000001` | Atomic transactional `public.replace_quiz_options` RPC | Yes | Yes | **APPLIED (`Local == Remote`)** |
 
-## 3. Verification SQL Scripts Ready for Staging
+## 4. SQL Verification Scripts Executed on Live Staging (`BEGIN; ... ROLLBACK;`)
 
-All verification scripts execute inside `BEGIN; ... ROLLBACK;` so no synthetic fixtures persist:
-1. `supabase/tests/phase3_rls_verification.sql`
-2. `supabase/tests/phase4_rls_verification.sql`
-3. `supabase/tests/phase_a2_upgrade_and_authz_verification.sql`
-4. `supabase/tests/phase_a2_legacy_preservation_verification.sql` *(upgrade path only)*
-5. `supabase/tests/phase_b_idempotency_verification.sql`
-6. `supabase/tests/phase_b2_atomic_quiz_options_verification.sql`
+| Script | Result on Staging `jnkvtexlalmgmgmjnvec` | Notes |
+|---|---|---|
+| `supabase/tests/phase3_rls_verification.sql` | **PASS (`exit 0`)** | Verified all 8 `SECURITY DEFINER` functions use `search_path=""` |
+| `supabase/tests/phase4_rls_verification.sql` | **PASS (`exit 0`)** | Verified all 8 `SECURITY DEFINER` functions use `search_path=""` |
+| `supabase/tests/phase_a2_upgrade_and_authz_verification.sql` | **PASS (`exit 0`)** | Authz, `REVIEWER`, ownership, trigger protections verified |
+| `supabase/tests/phase_b_idempotency_verification.sql` | **PASS (`exit 0`)** | Idempotent quiz/submission behavior & least privilege verified |
+| `supabase/tests/phase_b2_atomic_quiz_options_verification.sql` | **PASS (`exit 0`)** | Atomic RPC authz, validation rollback, and retry idempotency verified |
+| `supabase/tests/phase_a2_legacy_preservation_verification.sql` | **N/A (Fresh DB)** | Legacy Path B fixture only; previously verified in CI run [`49493173883`](https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49493173883) |
 
-## 4. Exact Staging Deployment Procedure (Once Staging Exists)
-
-1. Verify `<STAGING_PROJECT_REF>` != `kwglzrrtjukqjdwzcprn`.
-2. Inspect staging `supabase_migrations.schema_migrations` and `information_schema.tables` to confirm empty/fresh vs existing schema.
-3. For a brand-new empty Supabase staging project:
-   - Apply `supabase/tests/fixtures/phase1_fresh_baseline.sql` first **if** `public.profiles`, `public.courses`, and `public.announcements` do not exist yet.
-   - Apply migrations `20261211000001` → `20261217000001` in exact chronological order via `supabase db push --project-ref <STAGING_PROJECT_REF>` (or `psql` with `ON_ERROR_STOP=1` using the staging connection string privately — **never** `supabase db reset`).
-4. Stop immediately on any SQL error; inspect partial state and record the exact failing migration/SQLSTATE before retrying.
-5. Run all 5 applicable verification SQL scripts inside `BEGIN; ... ROLLBACK;` against staging and confirm every pass marker prints.
-6. Confirm `supabase_migrations.schema_migrations` lists all 6 versions cleanly.
+**Post-test cleanup check:** `auth.users = 0`, `public.profiles = 0`, `public.courses = 0`, `public.quizzes = 0` (zero synthetic test fixtures persisted from verification scripts).

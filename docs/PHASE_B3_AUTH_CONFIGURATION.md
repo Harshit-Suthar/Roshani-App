@@ -1,48 +1,34 @@
-# Phase B.3 — Staging Authentication Configuration & Synthetic Identities
+# Phase B.3 — Staging Auth Configuration & Synthetic Identities
 
-## 1. Status: **PENDING STAGING PROVISIONING (MANUAL DASHBOARD ACTIONS REQUIRED)**
-- Production (`kwglzrrtjukqjdwzcprn`) Auth settings were **NOT** modified.
-- Because no separate staging project exists yet, no staging Auth settings or synthetic accounts have been created.
+## 1. Auth Configuration Applied (`supabase config push --remote=jnkvtexlalmgmgmjnvec --yes`)
 
-## 2. Required Staging Auth Settings (Supabase Dashboard)
+Previewed via `supabase config diff --remote=jnkvtexlalmgmgmjnvec` and applied cleanly (`CONFIG_PUSH_EXIT=0`):
+- `auth.additional_redirect_urls`: `[]` → **`["learnhub://auth-callback"]`**
+- `auth.email.otp_expiry`: `3600` → **`600`** seconds (10 minutes)
+- 8 undeclared remote-only properties left at Supabase defaults (including `auth.email.otp_length = 8`).
 
-1. **Email Provider & Confirmations:**
-   - Enable Email/Password authentication.
-   - Enable **Confirm email** (`enable_confirmations = true`, matching `supabase/config.toml`).
-   - Set **OTP expiration** to `600` seconds (10 minutes) and **minimum resend interval** (`max_frequency`) to `60s`.
-   - Ensure Email OTP templates display `{{ .Token }}`.
-2. **Password Security & Leaked-Password Protection:**
-   - Require strong passwords in staging (matching production minimum length / complexity rules).
-   - Enable **Prevent the use of leaked passwords** (HaveIBeenPwned integration, if supported on the staging plan tier). Verify via `supabase db advisors --project-ref <STAGING_PROJECT_REF>`.
-3. **Brute-Force Rate Limiting & Lockout:**
-   - Enforced server-side by `auth-login-guard`, `auth-otp-send`, `auth-otp-verify`, and `public.check_ip_rate_limit` with defaults: `AUTH_MAX_FAILED_ATTEMPTS=5`, `AUTH_LOCKOUT_DURATION_MINUTES=15`, `AUTH_ATTEMPT_WINDOW_MINUTES=15`, `OTP_EXPIRATION_SECONDS=600`, `OTP_RESEND_COOLDOWN_SECONDS=60`, `OTP_MAX_RESENDS=5`.
-4. **OAuth PKCE & Redirect URLs:**
-   - Android uses `FlowType.PKCE` with deep-link redirect URI `learnhub://auth-callback` (`AndroidManifest.xml` intent filter + `SupabaseClientProvider.kt`).
-   - Add `learnhub://auth-callback` under **Authentication → URL Configuration → Redirect URLs**.
-   - **Note:** `app/build.gradle.kts` `staging` buildType sets `applicationIdSuffix = ".staging"` (`com.example.learnhub.staging`), keeping the same `learnhub://auth-callback` custom scheme. Avoid running the production and staging apps simultaneously during an OAuth redirect test, or disable one on the test emulator to prevent Android intent chooser ambiguity.
-5. **Google OAuth *(Optional for Staging)*:**
-   - Do **not** reuse production OAuth client secrets.
-   - Create a separate **Google Cloud OAuth 2.0 Web Application** client for staging with Authorized Redirect URI: `https://<STAGING_PROJECT_REF>.supabase.co/auth/v1/callback`.
-   - Configure its Client ID & Secret directly in **Staging Dashboard → Authentication → Providers → Google**.
-6. **Custom SMTP *(Optional for Early Synthetic Testing)*:**
-   - Do **not** reuse production SMTP credentials.
-   - For early staging tests, Supabase built-in email works for low-volume manual verification (or confirm synthetic accounts directly in Dashboard → Authentication → Users). Before high-volume OTP testing, configure a dedicated staging SMTP sandbox (e.g., Mailtrap/Resend sandbox).
+**Live `/auth/v1/settings` verification on `jnkvtexlalmgmgmjnvec`:**
+- `external.email`: **`True`**
+- `mailer_autoconfirm`: **`False`** (email confirmation enforced)
+- `external.google`: **`False`** *(optional manual Dashboard setup below)*
 
-## 3. Synthetic Staging Test Accounts (Zero Real Personal Data)
+## 2. Five Synthetic Staging Role Accounts (Verified Live)
 
-Create these accounts manually in **Staging Dashboard → Authentication → Users** with unique passwords stored ONLY in your private password manager (never in Git or chat):
+Created via Staging Auth Admin API with email confirmation enabled and unique CSPRNG passwords (never printed, never committed). `public.profiles` rows were auto-created by `handle_new_user`; `staging-admin@example.test` was bootstrapped once, and `Faculty` roles were promoted through the **live deployed `admin-update-role` Edge Function**:
 
-| Identity | Synthetic Email | `profiles.role` | `account_status` | Scoped Course/Batch Assignment |
+| Identity | Synthetic Email | Staging User UUID | `profiles.role` | `account_status` |
 |---|---|---|---|---|
-| **Admin** | `staging-admin@example.test` | `Admin` | `ACTIVE` | Global oversight |
-| **Faculty** | `staging-faculty@example.test` | `Faculty` | `ACTIVE` | Assigned `PRIMARY` on Course A (owner) |
-| **Reviewer** | `staging-reviewer@example.test` | `Faculty` | `ACTIVE` | Assigned `REVIEWER` (read-only) on Course A |
-| **Student A** | `staging-student-a@example.test` | `Student` | `ACTIVE` | Enrolled in Course A |
-| **Student B** | `staging-student-b@example.test` | `Student` | `ACTIVE` | Unenrolled / cross-user isolation check |
+| **Admin** | `staging-admin@example.test` | `63e398d9-b8ca-4883-8a04-d2218d148eb3` | `Admin` | `ACTIVE` |
+| **Faculty** | `staging-faculty@example.test` | `a9d2a075-57be-4b50-89ab-5df8ebaefc84` | `Faculty` | `ACTIVE` |
+| **Reviewer** | `staging-reviewer@example.test` | `3dba3b15-3769-4e6c-8a5e-1259aea5b3af` | `Faculty` | `ACTIVE` |
+| **Student A** | `staging-student-a@example.test` | `a75434a7-6f1e-4148-97cd-7157eb94ac85` | `Student` | `ACTIVE` |
+| **Student B** | `staging-student-b@example.test` | `519a7b0c-f1c0-4872-b0d6-81fe2031195e` | `Student` | `ACTIVE` |
 
-### Role Assignment Integrity
-- Do **not** bypass RLS or triggers permanently.
-- Create auth users via Staging Dashboard / Auth Admin API, confirm their `public.profiles` rows exist with default `Student` role, then promote the initial `Admin` using the trusted SQL Editor / service role once on staging, and use `admin-update-role` + `faculty_course_assignments` for all subsequent role/scope assignments so application authorization paths are verified end-to-end.
+> **Note:** To sign in manually as any synthetic test account during Phase B.4, set/reset its test password in **Staging Dashboard → Authentication → Users** (store privately in your password manager — never commit). Course ownership and `REVIEWER` assignment records will be seeded during Phase B.4 live tests.
 
-## 4. `supabase/config.toml` Note
-- Supabase CLI `3.6.0` emits a deprecation notice for `auth.email.enable_signup` (recommends migrating to `auth.email.enabled` in a dedicated config PR). Left unchanged in Phase B.3 to preserve baseline parity with Phase A/B CI.
+## 3. Optional Manual Dashboard Follow-Ups (Non-Blocking for Email/Password Phase B.4)
+1. **Google OAuth Provider:** Currently `external.google = false` on staging. To test Google OAuth on staging, create a dedicated staging Google Cloud OAuth 2.0 Web Client with redirect URI `https://jnkvtexlalmgmgmjnvec.supabase.co/auth/v1/callback` and configure it in Staging Dashboard → Authentication → Providers → Google (never reuse production OAuth secrets).
+2. **Leaked-Password Protection (HIBP):** Enable **Prevent the use of leaked passwords** in Staging Dashboard → Authentication → Providers → Email / Password Security (subject to Supabase plan tier).
+3. **Custom Staging SMTP Sandbox:** Optional for high-volume OTP deliverability testing (never reuse production SMTP credentials).
+4. **OTP Length Check:** Remote staging default `auth.email.otp_length` is `8` while `config.toml` omits it (schema default `6`). Align explicitly before running live email OTP tests.
+5. **`config.toml` Deprecation Notice:** Supabase CLI `3.6.0` notes `auth.email.enable_signup` will be removed in v4 in favor of `auth.email.enabled`.
