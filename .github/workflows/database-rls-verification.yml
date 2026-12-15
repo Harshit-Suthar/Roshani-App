@@ -58,7 +58,7 @@ jobs:
           supabase start -x studio,realtime,storage-api,imgproxy,inbucket,postgrest,edge-runtime,logflare,vector,supavisor
           mv /tmp/migrations_backup/*.sql supabase/migrations/
 
-      - name: Replay Path A (Fresh Phase 1 -> Phase 2 -> Phase 3 -> Phase 4 -> Phase B -> Phase B.2)
+      - name: Replay Path A (Fresh Phase 1 -> Phase 2 -> Phase 3 -> Phase 4 -> Phase B -> Phase B.2 -> Phase B.4)
         id: replay_a
         run: |
           set -euo pipefail
@@ -70,6 +70,7 @@ jobs:
           psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261215000001_phase4_admin_faculty.sql
           psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261216000001_phase_b_sync_idempotency.sql
           psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261217000001_phase_b2_atomic_quiz_options.sql
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261218000001_phase_b4_enrollment_completion_guard.sql
 
       - name: Verify Path A - Phase 3 RLS
         if: "!cancelled() && steps.replay_a.outcome == 'success'"
@@ -131,6 +132,18 @@ jobs:
           fi
           grep -q "ALL PHASE B.2 ATOMIC QUIZ OPTIONS CHECKS PASSED" path_a_pb2.log || { echo "::error::Missing Phase B.2 pass marker"; exit 1; }
 
+      - name: Verify Path A - Phase B.4 Enrollment Completion Guard
+        if: "!cancelled() && steps.replay_a.outcome == 'success'"
+        run: |
+          set -o pipefail
+          DB_CONN="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          if ! psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase_b4_enrollment_guard_verification.sql > path_a_pb4.log 2>&1; then
+            cat path_a_pb4.log
+            echo "::error::$(grep -E 'ERROR:|DETAIL:|HINT:|CONTEXT:|FAIL:' path_a_pb4.log | tail -n 10 | tr '\n' ' ')"
+            exit 1
+          fi
+          grep -q "ALL PHASE B.4 ENROLLMENT COMPLETION GUARD CHECKS PASSED" path_a_pb4.log || { echo "::error::Missing Phase B.4 pass marker"; exit 1; }
+
       - name: Stop ephemeral Supabase stack
         if: always()
         run: |
@@ -163,7 +176,7 @@ jobs:
           supabase start -x studio,realtime,storage-api,imgproxy,inbucket,postgrest,edge-runtime,logflare,vector,supavisor
           mv /tmp/migrations_backup/*.sql supabase/migrations/
 
-      - name: Replay Path B (Legacy Phase 1 -> Phase 2 -> Seed Legacy Data -> Phase 3 -> Phase 4 -> Phase B -> Phase B.2 -> Re-run Idempotency)
+      - name: Replay Path B (Legacy Phase 1 -> Phase 2 -> Seed Legacy Data -> Phase 3 -> Phase 4 -> Phase B -> Phase B.2 -> Phase B.4 -> Re-run Idempotency)
         id: replay_b
         run: |
           set -euo pipefail
@@ -176,11 +189,13 @@ jobs:
           psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261215000001_phase4_admin_faculty.sql
           psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261216000001_phase_b_sync_idempotency.sql
           psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261217000001_phase_b2_atomic_quiz_options.sql
-          # Idempotency check: re-run Phase 3, Phase 4, Phase B, and Phase B.2 migrations cleanly
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261218000001_phase_b4_enrollment_completion_guard.sql
+          # Idempotency check: re-run Phase 3, Phase 4, Phase B, Phase B.2, and Phase B.4 migrations cleanly
           psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261214000001_phase3_core_learning.sql
           psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261215000001_phase4_admin_faculty.sql
           psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261216000001_phase_b_sync_idempotency.sql
           psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261217000001_phase_b2_atomic_quiz_options.sql
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/migrations/20261218000001_phase_b4_enrollment_completion_guard.sql
 
       - name: Verify Path B - Legacy Data Preservation
         if: "!cancelled() && steps.replay_b.outcome == 'success'"
@@ -253,6 +268,18 @@ jobs:
             exit 1
           fi
           grep -q "ALL PHASE B.2 ATOMIC QUIZ OPTIONS CHECKS PASSED" path_b_pb2.log || { echo "::error::Missing Phase B.2 pass marker"; exit 1; }
+
+      - name: Verify Path B - Phase B.4 Enrollment Completion Guard
+        if: "!cancelled() && steps.replay_b.outcome == 'success'"
+        run: |
+          set -o pipefail
+          DB_CONN="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          if ! psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase_b4_enrollment_guard_verification.sql > path_b_pb4.log 2>&1; then
+            cat path_b_pb4.log
+            echo "::error::$(grep -E 'ERROR:|DETAIL:|HINT:|CONTEXT:|FAIL:' path_b_pb4.log | tail -n 10 | tr '\n' ' ')"
+            exit 1
+          fi
+          grep -q "ALL PHASE B.4 ENROLLMENT COMPLETION GUARD CHECKS PASSED" path_b_pb4.log || { echo "::error::Missing Phase B.4 pass marker"; exit 1; }
 
       - name: Stop ephemeral Supabase stack
         if: always()
