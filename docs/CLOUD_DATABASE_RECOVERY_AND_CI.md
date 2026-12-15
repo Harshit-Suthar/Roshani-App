@@ -13,7 +13,7 @@ All verification tasks run **without installing Docker, Supabase CLI, PostgreSQL
 | Android Debug & AndroidTest builds | GitHub Actions (`ubuntu-latest`) / Android Studio Gradle | None | Verifiable |
 | Android instrumented tests (`:app:connectedDebugAndroidTest`) | GitHub Actions (`ubuntu-latest` + KVM emulator runner) | None | Configured |
 | Phase 1 baseline schema export | **Supabase Dashboard → SQL Editor** (`kwglzrrtjukqjdwzcprn`) | Read-only catalog queries only (no DDL/DML, no user rows) | **Pending owner export** |
-| Chronological DB migration replay | GitHub Actions temporary `ubuntu-latest` runner (`supabase start`) or isolated disposable DB (`DISPOSABLE_SUPABASE_DB_URL`) | None | **Blocked on Phase 1 baseline** |
+| Chronological DB migration replay | GitHub Actions temporary `ubuntu-latest` runner (`supabase start`) | None | **Blocked on Phase 1 baseline** |
 | Phase 3 & Phase 4 RLS verification scripts | GitHub Actions temporary `ubuntu-latest` runner (`psql -v ON_ERROR_STOP=1`) | None (`BEGIN ... ROLLBACK`) | **Blocked on Phase 1 baseline** |
 
 ---
@@ -129,20 +129,31 @@ WHERE table_schema = 'public'
 ORDER BY table_name, grantee, privilege_type;
 ```
 
+### Query E — Public Schema Object Inventory (Verify Whether Any Other Phase 1 Objects Exist)
+
+```sql
+SELECT table_name, table_type
+FROM information_schema.tables
+WHERE table_schema = 'public'
+ORDER BY table_name;
+
+SELECT p.proname AS function_name,
+       pg_catalog.pg_get_function_identity_arguments(p.oid) AS arguments
+FROM pg_catalog.pg_proc p
+JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = 'public'
+ORDER BY p.proname;
+```
+
 ---
 
-## 3. Supabase Cloud Branching vs. GitHub-Hosted Runner Testing
+## 3. Approved Verification Mode — Free GitHub-Hosted Ephemeral Runners Only
 
-### Supabase Cloud Branching Assessment (`kwglzrrtjukqjdwzcprn`)
-- **Requirements:** Supabase Branching requires the project's organization to be on a **Supabase Pro (or higher) plan** with Branching enabled (additional compute billing per preview branch) and GitHub repository integration.
-- **Technical prerequisite:** Even with Supabase Branching enabled, Supabase branches initialize by replaying `supabase/migrations/` from a clean database (persistent branches do not copy live production rows, and replay fails if `public.profiles` / `public.courses` baseline DDL is absent).
-- **Safety rules if approved later:**
-  1. Obtain explicit owner approval before enabling any paid Supabase plan or branching add-on.
-  2. Never include production data in a verification branch.
-  3. Keep preview branch URL/keys completely isolated from Android `.env` / production `BuildConfig`.
-  4. Never merge a preview database branch into production (`kwglzrrtjukqjdwzcprn`).
+- **Owner decision:** Supabase Pro upgrades, Supabase Cloud Branching, and any paid infrastructure are **NOT approved**. All database migration and RLS verification runs **exclusively** inside free, temporary GitHub-hosted `ubuntu-latest` runners via `.github/workflows/database-rls-verification.yml`.
+- **How the workflow operates:**
+  1. Verifies that an authoritative Phase 1 baseline migration (`public.profiles`, `public.courses`, and any original Phase 1 dependencies reconciled against Phase 2–4 migrations) exists before `20261211000001_phase2_auth_security.sql`. Fails loudly if missing.
+  2. Installs `postgresql-client` and `supabase/setup-cli@v1` inside the temporary runner only (zero local workstation installs).
+  3. Runs `supabase start` inside the runner to spin up an ephemeral local PostgreSQL + `auth` instance and replay all `supabase/migrations/*.sql` chronologically.
+  4. Executes `supabase/tests/phase3_rls_verification.sql` and `supabase/tests/phase4_rls_verification.sql` via `psql -v ON_ERROR_STOP=1` (`2>&1 | tee`) and asserts both behavioral verification notices pass.
+  5. Tears down the ephemeral stack (`supabase stop --no-backup`).
 
-### Zero-Cost GitHub-Hosted Runner Alternative (Implemented in `.github/workflows/database-rls-verification.yml`)
-- Runs entirely on ephemeral GitHub-hosted `ubuntu-latest` runners (no local Windows installs, no paid Supabase add-on required).
-- Installs Supabase CLI and `postgresql-client` inside the disposable runner only, starts an isolated local Supabase PostgreSQL + `auth` instance (`supabase start`), replays `supabase/migrations/*.sql` chronologically, and runs both `supabase/tests/phase3_rls_verification.sql` and `supabase/tests/phase4_rls_verification.sql` with `ON_ERROR_STOP=1`.
-- **Fail-closed guard:** Intentionally **fails** until the reviewed Phase 1 baseline migration is committed, so missing schema cannot be silently skipped.
