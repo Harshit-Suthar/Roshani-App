@@ -476,6 +476,9 @@ class PhaseBRepositorySyncTest {
                 }
             }
         }
+        override suspend fun deleteSubmissionById(submissionId: String) {
+            submissions.remove(submissionId)
+        }
         override suspend fun gradeSubmission(submissionId: String, score: Int, feedback: String, status: String, gradedByUserId: String?, gradedAt: Long, syncStatus: String): Int = 1
     }
 
@@ -502,5 +505,6 @@ class PhaseBRepositorySyncTest {
         override suspend fun setRemoteIdAndSyncStatus(id: Int, remoteId: String, syncStatus: String) {}
         override suspend fun updateSyncStatusByRemoteId(remoteId: String, syncStatus: String) {}
         override suspend fun deleteByRemoteId(remoteId: String) { rows.removeAll { it.remoteId == remoteId } }
+        override suspend fun deleteSyncedAnnouncements() { rows.removeAll { it.syncStatus == "SYNCED" } }
     }
 }

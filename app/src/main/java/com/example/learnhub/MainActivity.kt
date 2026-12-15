@@ -1714,6 +1714,14 @@ fun LearnHubApp(
                         } finally {
                             // Cancel pending background sync immediately while preserving User's isolated queue in Room
                             syncEngine.onUserSignedOut()
+                            // Clear account-agnostic server caches and synced announcements to prevent cross-account leakage
+                            try {
+                                syncEngine.clearAccountScopedCachesOnSignOut()
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Exception) {
+                                // Best-effort cache clear must never block sign-out UI transition
+                            }
                             // Clear all local session and transient UI/authorization state regardless of network result
                             csrfStateManager.clearPending()
                             currentSupabaseUserId = ""

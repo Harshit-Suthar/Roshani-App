@@ -526,6 +526,16 @@ class SyncEngine(
         scheduler?.cancelAll()
     }
 
+    /**
+     * Clears server-only caches and synced announcement rows that are not scoped by userEmail
+     * to prevent cross-account cache leakage on logout, while preserving queued sync operations
+     * and any unsynced local records.
+     */
+    suspend fun clearAccountScopedCachesOnSignOut() = withContext(Dispatchers.IO) {
+        database.phase4CacheDao().clearAllCaches()
+        database.announcementDao().deleteSyncedAnnouncements()
+    }
+
     suspend fun processPendingOperations(
         expectedOwnerUserId: String? = sessionProvider.currentUserId(),
         batchSize: Int = DEFAULT_BATCH_SIZE
@@ -1107,10 +1117,11 @@ class SyncEngine(
                         clientRequestId = payload.clientRequestId
                     )
                 )
-                // Save server-assigned submission record cleanly
+                // Atomically replace provisional local submission ID with server-assigned ID
                 val submittedMs = ConflictResolver.parseIsoToEpochMs(saved.submittedAt) ?: clockMs()
-                database.assignmentDao().upsertSubmission(
-                    AssignmentSubmissionEntity(
+                database.assignmentDao().replaceLocalSubmissionWithServer(
+                    localSubmissionId = payload.localSubmissionId,
+                    serverSubmission = AssignmentSubmissionEntity(
                         id = saved.id,
                         assignmentId = saved.assignmentId,
                         courseId = saved.courseId,

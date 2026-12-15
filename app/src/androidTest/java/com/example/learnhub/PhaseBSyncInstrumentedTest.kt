@@ -66,6 +66,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -555,6 +556,143 @@ class PhaseBSyncInstrumentedTest {
         val retryRun = engine.processPendingOperations(userA)
         assertEquals(1, retryRun.retried)
         assertEquals(SyncStatus.PENDING_UPLOAD, db.courseSectionDao().getSectionByIdOnce("sec-retry")?.syncStatus)
+    }
+
+    @Test
+    fun b402_submissionSync_replacesProvisionalLocalIdWithoutDuplicate() = runBlocking {
+        val course = CourseEntity(
+            id = "c-b402", title = "Course B402", instructor = "A", description = "D",
+            duration = "2W", category = "CS", updatedAt = fakeNowMs
+        )
+        val assignment = AssignmentEntity(
+            id = "asg-b402", courseId = "c-b402", title = "A B402", description = "D",
+            syncStatus = SyncStatus.SYNCED, updatedAt = fakeNowMs
+        )
+        val localSub = AssignmentSubmissionEntity(
+            id = "sub-local-provisional-b402",
+            assignmentId = "asg-b402",
+            courseId = "c-b402",
+            userEmail = emailA,
+            userId = userA,
+            submissionText = "My offline submission",
+            status = "submitted",
+            submittedAt = fakeNowMs,
+            updatedAt = fakeNowMs,
+            syncStatus = SyncStatus.PENDING_UPLOAD
+        )
+        db.courseDao().insertCourse(course)
+        db.assignmentDao().upsertAssignment(assignment)
+        db.assignmentDao().upsertSubmission(localSub)
+
+        engine.enqueueAssignmentSubmission(
+            userA,
+            emailA,
+            AssignmentSubmissionSyncPayload(
+                localSubmissionId = localSub.id,
+                assignmentId = assignment.id,
+                courseId = course.id,
+                clientRequestId = "req-b402-1",
+                submissionText = localSub.submissionText
+            )
+        )
+
+        val run = engine.processPendingOperations(userA)
+        assertEquals(1, run.succeeded)
+
+        // Provisional local row must be removed; server row ("sub-srv-1") must be the sole row
+        assertNull(db.assignmentDao().getSubmissionByIdOnce(localSub.id))
+        val synced = db.assignmentDao().getSubmissionByIdOnce("sub-srv-1")
+        assertNotNull(synced)
+        assertEquals(SyncStatus.SYNCED, synced?.syncStatus)
+        assertEquals("My offline submission", synced?.submissionText)
+        assertEquals(0, db.syncOperationDao().countRunnableForOwner(userA))
+    }
+
+    @Test
+    fun b403_clearAccountScopedCachesOnSignOut_clearsPhase4CachesAndSyncedAnnouncements_preservesPendingAndQueue() = runBlocking {
+        val cacheDao = db.phase4CacheDao()
+        cacheDao.insertFacultyAssignments(
+            listOf(
+                com.example.learnhub.admin.data.FacultyCourseAssignmentCacheEntity(
+                    id = "fca-1", facultyUserId = userA, facultyName = "Fac", facultyRole = "Faculty",
+                    courseId = "c-1", courseTitle = "Course", courseCategory = "CS"
+                )
+            )
+        )
+        cacheDao.insertBatches(
+            listOf(
+                com.example.learnhub.admin.data.BatchCacheEntity(
+                    id = "batch-1", name = "Batch 1", code = "B1", courseId = "c-1",
+                    courseTitle = "Course", academicTerm = "2026"
+                )
+            )
+        )
+        cacheDao.insertBatchMemberships(
+            listOf(
+                com.example.learnhub.admin.data.BatchMembershipCacheEntity(
+                    id = "bm-1", batchId = "batch-1", userId = userA, memberRole = "STUDENT"
+                )
+            )
+        )
+        cacheDao.insertCategories(
+            listOf(
+                com.example.learnhub.admin.data.CourseCategoryCacheEntity(
+                    id = "cat-1", name = "Security"
+                )
+            )
+        )
+        cacheDao.upsertSettings(
+            com.example.learnhub.admin.data.AdminSettingsCacheEntity(
+                organizationName = "Test Org"
+            )
+        )
+        cacheDao.insertAuditLogs(
+            listOf(
+                com.example.learnhub.admin.data.AuditLogCacheEntity(
+                    id = "log-1", eventType = "TEST", status = "OK", createdAt = "2026-12-15T00:00:00Z"
+                )
+            )
+        )
+        cacheDao.insertAlerts(
+            listOf(
+                com.example.learnhub.admin.data.ManagementAlertCacheEntity(
+                    id = "alert-1", title = "Alert", message = "Msg", alertType = "INFO",
+                    severity = "LOW", createdAt = "2026-12-15T00:00:00Z"
+                )
+            )
+        )
+
+        db.announcementDao().insertAnnouncement(
+            AnnouncementEntity(
+                title = "Synced remote announcement", message = "From User A",
+                remoteId = "ann-synced-b403", syncStatus = SyncStatus.SYNCED
+            )
+        )
+        db.announcementDao().insertAnnouncement(
+            AnnouncementEntity(
+                title = "Pending offline announcement", message = "Unsynced draft",
+                remoteId = "ann-pending-b403", syncStatus = SyncStatus.PENDING_UPLOAD
+            )
+        )
+        engine.enqueueAnnouncementUpsert(
+            userA, emailA,
+            AnnouncementSyncPayload(0, "ann-pending-b403", null, "Pending offline announcement", "Unsynced draft"),
+            isCreate = true
+        )
+
+        engine.clearAccountScopedCachesOnSignOut()
+
+        assertTrue(cacheDao.getActiveFacultyAssignmentsOnce().isEmpty())
+        assertTrue(cacheDao.getBatchesOnce().isEmpty())
+        assertTrue(cacheDao.getBatchMembersOnce("batch-1").isEmpty())
+        assertTrue(cacheDao.getCategoriesOnce().isEmpty())
+        assertNull(cacheDao.getSettingsOnce())
+        assertTrue(cacheDao.getAuditLogsOnce().isEmpty())
+        assertTrue(cacheDao.getAlertsOnce().isEmpty())
+
+        assertNull(db.announcementDao().getByRemoteIdOnce("ann-synced-b403"))
+        assertNotNull(db.announcementDao().getByRemoteIdOnce("ann-pending-b403"))
+        assertEquals(1, db.syncOperationDao().countRunnableForOwner(userA))
     }
 
     private class CountingScheduler : SyncScheduler {

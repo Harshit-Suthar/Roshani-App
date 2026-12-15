@@ -408,6 +408,20 @@ interface AssignmentDao {
     """)
     suspend fun updateSubmissionSyncStatus(submissionId: String, userEmail: String, syncStatus: String)
 
+    @Query("DELETE FROM assignment_submissions WHERE id = :submissionId")
+    suspend fun deleteSubmissionById(submissionId: String)
+
+    @Transaction
+    suspend fun replaceLocalSubmissionWithServer(
+        localSubmissionId: String,
+        serverSubmission: AssignmentSubmissionEntity
+    ) {
+        if (localSubmissionId != serverSubmission.id) {
+            deleteSubmissionById(localSubmissionId)
+        }
+        upsertSubmission(serverSubmission)
+    }
+
     @Query("""
         UPDATE assignment_submissions
         SET score = :score,

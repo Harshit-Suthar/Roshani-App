@@ -399,6 +399,10 @@ class FakePhase4AnnouncementDao : AnnouncementDao {
     override suspend fun deleteByRemoteId(remoteId: String) {
         state.value = state.value.filterNot { it.remoteId == remoteId }
     }
+
+    override suspend fun deleteSyncedAnnouncements() {
+        state.value = state.value.filterNot { it.syncStatus == "SYNCED" }
+    }
 }
 
 class FakePhase4CacheDao : Phase4CacheDao {
@@ -449,6 +453,9 @@ class FakePhase4CacheDao : Phase4CacheDao {
     override suspend fun getSettingsOnce(): AdminSettingsCacheEntity? = settings
     override suspend fun upsertSettings(settings: AdminSettingsCacheEntity) {
         this.settings = settings
+    }
+    override suspend fun clearSettings() {
+        this.settings = null
     }
 
     override suspend fun getAuditLogsOnce(limit: Int): List<AuditLogCacheEntity> = auditLogs.value.take(limit)

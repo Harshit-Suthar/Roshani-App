@@ -131,4 +131,7 @@ interface AnnouncementDao {
 
     @Query("DELETE FROM announcements WHERE remoteId = :remoteId")
     suspend fun deleteByRemoteId(remoteId: String)
+
+    @Query("DELETE FROM announcements WHERE syncStatus = 'SYNCED'")
+    suspend fun deleteSyncedAnnouncements()
 }
