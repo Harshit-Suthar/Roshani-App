@@ -1,3 +1,6 @@
+import java.net.URI
+import org.gradle.api.file.RegularFile
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -6,33 +9,79 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-val envFileText = providers
-    .fileContents(rootProject.layout.projectDirectory.file(".env"))
-    .asText
-    .orNull
+val productionProjectRef = "kwglzrrtjukqjdwzcprn"
 
-val dotEnvValues: Map<String, String> = buildMap {
-    envFileText
-        ?.lineSequence()
-        ?.map { it.trim() }
-        ?.filter { it.isNotEmpty() && !it.startsWith("#") && '=' in it }
-        ?.forEach { rawLine ->
-            val cleanLine = rawLine.removePrefix("export ").trim()
-            val eqIndex = cleanLine.indexOf('=')
-            if (eqIndex > 0) {
-                val key = cleanLine.substring(0, eqIndex).trim()
-                val value = cleanLine.substring(eqIndex + 1).trim()
-                    .removeSurrounding("\"")
-                    .removeSurrounding("'")
-                put(key, value)
+fun parseDotEnv(file: RegularFile): Map<String, String> {
+    val text = providers.fileContents(file).asText.orNull ?: return emptyMap()
+    return buildMap {
+        text
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") && '=' in it }
+            .forEach { rawLine ->
+                val cleanLine = rawLine.removePrefix("export ").trim()
+                val eqIndex = cleanLine.indexOf('=')
+                if (eqIndex > 0) {
+                    val key = cleanLine.substring(0, eqIndex).trim()
+                    val value = cleanLine.substring(eqIndex + 1).trim()
+                        .removeSurrounding("\"")
+                        .removeSurrounding("'")
+                    put(key, value)
+                }
             }
-        }
+    }
 }
 
-fun resolveEnvVar(name: String): String {
-    val raw = dotEnvValues[name] ?: providers.environmentVariable(name).orNull.orEmpty()
-    return raw.replace("\\", "\\\\").replace("\"", "\\\"")
+fun escapeBuildConfig(raw: String): String =
+    raw.replace("\\", "\\\\").replace("\"", "\\\"")
+
+fun extractSupabaseProjectRef(rawUrl: String): String {
+    val trimmed = rawUrl.trim()
+    val host = runCatching { URI(trimmed).host?.lowercase() }.getOrNull().orEmpty()
+    return if (host.endsWith(".supabase.co")) {
+        host.removeSuffix(".supabase.co").takeIf { '.' !in it }.orEmpty()
+    } else {
+        ""
+    }
 }
+
+val dotEnvValues: Map<String, String> = parseDotEnv(rootProject.layout.projectDirectory.file(".env"))
+val stagingDotEnvValues: Map<String, String> =
+    parseDotEnv(rootProject.layout.projectDirectory.file(".env.staging"))
+
+fun resolveDefaultEnvVar(name: String): String =
+    dotEnvValues[name] ?: providers.environmentVariable(name).orNull.orEmpty()
+
+fun resolveStagingEnvVar(name: String, processFallback: String): String =
+    stagingDotEnvValues[name]?.takeIf { it.isNotBlank() }
+        ?: providers.environmentVariable(processFallback).orNull.orEmpty()
+
+val defaultSupabaseUrl = resolveDefaultEnvVar("SUPABASE_URL")
+val defaultSupabaseKey = resolveDefaultEnvVar("SUPABASE_PUBLISHABLE_KEY")
+val defaultProjectRef = resolveDefaultEnvVar("SUPABASE_PROJECT_REF")
+    .ifBlank { extractSupabaseProjectRef(defaultSupabaseUrl) }
+val defaultAppEnv = resolveDefaultEnvVar("APP_ENV").ifBlank {
+    val lower = defaultSupabaseUrl.lowercase()
+    if (lower.contains("10.0.2.2") || lower.contains("localhost") || lower.contains("127.0.0.1")) {
+        "local"
+    } else {
+        "production"
+    }
+}
+
+val stagingSupabaseUrl = resolveStagingEnvVar("SUPABASE_URL", "SUPABASE_STAGING_URL")
+val stagingSupabaseKey =
+    resolveStagingEnvVar("SUPABASE_PUBLISHABLE_KEY", "SUPABASE_STAGING_PUBLISHABLE_KEY")
+val stagingProjectRef =
+    resolveStagingEnvVar("SUPABASE_PROJECT_REF", "SUPABASE_STAGING_PROJECT_REF")
+val forbiddenStagingKeys = setOf(
+    "SUPABASE_SERVICE_ROLE_KEY",
+    "TOKEN_ENCRYPTION_KEY",
+    "TOKEN_ENCRYPTION_KEYRING",
+    "CSRF_HMAC_SECRET",
+    "GOOGLE_OAUTH_CLIENT_SECRET"
+)
+val detectedForbiddenStagingKeys = stagingDotEnvValues.keys.intersect(forbiddenStagingKeys).toList()
 
 android {
     namespace = "com.example.learnhub"
@@ -49,11 +98,18 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        buildConfigField("String", "SUPABASE_URL", "\"${resolveEnvVar("SUPABASE_URL")}\"")
+        buildConfigField("String", "APP_ENV", "\"${escapeBuildConfig(defaultAppEnv)}\"")
+        buildConfigField("String", "PRODUCTION_PROJECT_REF", "\"$productionProjectRef\"")
+        buildConfigField(
+            "String",
+            "SUPABASE_PROJECT_REF",
+            "\"${escapeBuildConfig(defaultProjectRef)}\""
+        )
+        buildConfigField("String", "SUPABASE_URL", "\"${escapeBuildConfig(defaultSupabaseUrl)}\"")
         buildConfigField(
             "String",
             "SUPABASE_PUBLISHABLE_KEY",
-            "\"${resolveEnvVar("SUPABASE_PUBLISHABLE_KEY")}\""
+            "\"${escapeBuildConfig(defaultSupabaseKey)}\""
         )
     }
 
@@ -63,6 +119,30 @@ android {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
             }
+        }
+        create("staging") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".staging"
+            versionNameSuffix = "-staging"
+            matchingFallbacks += listOf("debug")
+
+            buildConfigField("String", "APP_ENV", "\"staging\"")
+            buildConfigField("String", "PRODUCTION_PROJECT_REF", "\"$productionProjectRef\"")
+            buildConfigField(
+                "String",
+                "SUPABASE_PROJECT_REF",
+                "\"${escapeBuildConfig(stagingProjectRef)}\""
+            )
+            buildConfigField(
+                "String",
+                "SUPABASE_URL",
+                "\"${escapeBuildConfig(stagingSupabaseUrl)}\""
+            )
+            buildConfigField(
+                "String",
+                "SUPABASE_PUBLISHABLE_KEY",
+                "\"${escapeBuildConfig(stagingSupabaseKey)}\""
+            )
         }
     }
     compileOptions {
@@ -76,6 +156,41 @@ android {
     sourceSets {
         getByName("androidTest").assets.directories.add("$projectDir/schemas")
     }
+}
+
+val validateStagingConfig = tasks.register("validateStagingConfig") {
+    val ref = stagingProjectRef.trim()
+    val url = stagingSupabaseUrl.trim()
+    val key = stagingSupabaseKey.trim()
+    val prodRef = productionProjectRef
+    val forbiddenFound = detectedForbiddenStagingKeys
+
+    doLast {
+        check(forbiddenFound.isEmpty()) {
+            "SECURITY BLOCK: Forbidden backend secret key(s) found in .env.staging: ${forbiddenFound.joinToString()}"
+        }
+        check(ref.isNotEmpty() && url.isNotEmpty() && key.isNotEmpty()) {
+            "Staging configuration incomplete. Copy .env.staging.example to .env.staging (or set SUPABASE_STAGING_PROJECT_REF, SUPABASE_STAGING_URL, SUPABASE_STAGING_PUBLISHABLE_KEY)."
+        }
+        check(!ref.equals(prodRef, ignoreCase = true) && !url.contains(prodRef, ignoreCase = true)) {
+            "CRITICAL SAFETY BLOCK: Staging build refused to target production project '$prodRef'."
+        }
+        val uri = runCatching { URI(url) }.getOrNull()
+        check(uri != null && uri.scheme.equals("https", ignoreCase = true)) {
+            "Staging SUPABASE_URL must be a valid HTTPS URL (https://<staging-ref>.supabase.co)."
+        }
+        val host = uri.host?.lowercase().orEmpty()
+        check(host == "${ref.lowercase()}.supabase.co") {
+            "Staging SUPABASE_PROJECT_REF ('$ref') does not match SUPABASE_URL host ('$host')."
+        }
+        check(!key.startsWith("sb_secret_", ignoreCase = true)) {
+            "SECURITY BLOCK: Refusing to embed a secret key ('sb_secret_*') into the Android staging APK."
+        }
+    }
+}
+
+tasks.matching { it.name == "preStagingBuild" }.configureEach {
+    dependsOn(validateStagingConfig)
 }
 
 ksp {

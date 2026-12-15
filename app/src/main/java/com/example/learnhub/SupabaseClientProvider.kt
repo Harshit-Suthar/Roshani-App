@@ -34,19 +34,26 @@ object SupabaseClientProvider {
 
     private val supabaseUrl: String
         get() = BuildConfig.SUPABASE_URL.trim().also {
-            require(it.isNotEmpty()) {
-                "SUPABASE_URL is missing. Set it in the root .env file."
-            }
+            SupabaseEnvironment.validateClientConfig(
+                appEnv = BuildConfig.APP_ENV,
+                projectRef = BuildConfig.SUPABASE_PROJECT_REF,
+                supabaseUrl = it,
+                publishableKey = BuildConfig.SUPABASE_PUBLISHABLE_KEY.trim()
+            )
         }
 
     private val supabasePublishableKey: String
         get() = BuildConfig.SUPABASE_PUBLISHABLE_KEY.trim().also {
-            require(it.isNotEmpty()) {
-                "SUPABASE_PUBLISHABLE_KEY is missing. Set it in the root .env file."
-            }
+            SupabaseEnvironment.validateClientConfig(
+                appEnv = BuildConfig.APP_ENV,
+                projectRef = BuildConfig.SUPABASE_PROJECT_REF,
+                supabaseUrl = BuildConfig.SUPABASE_URL.trim(),
+                publishableKey = it
+            )
         }
 
     val client: SupabaseClient by lazy {
+        SupabaseEnvironment.validateConfiguredClient()
         val sessionMgr = encryptedSessionManager
             ?: appContext?.let { ctx ->
                 EncryptedSessionManager.createAndroidDefault(ctx).also {

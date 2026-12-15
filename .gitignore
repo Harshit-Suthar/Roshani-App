@@ -18,4 +18,5 @@ hs_err_pid*.log
 .env
 .env.*
 !.env.example
+!.env.staging.example
 supabase/.temp/

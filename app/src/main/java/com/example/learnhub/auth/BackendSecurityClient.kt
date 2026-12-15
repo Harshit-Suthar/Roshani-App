@@ -454,8 +454,18 @@ class SupabaseEdgeSecurityService(
     ): BackendCallResult<T> = withContext(Dispatchers.IO) {
         val baseUrl = supabaseUrlProvider().trimEnd('/')
         val publishableKey = publishableKeyProvider()
-        if (baseUrl.isBlank() || publishableKey.isBlank()) {
-            return@withContext BackendCallResult.Unavailable("Supabase URL or publishable key is missing.")
+        val validationError = runCatching {
+            com.example.learnhub.SupabaseEnvironment.validateClientConfig(
+                appEnv = BuildConfig.APP_ENV,
+                projectRef = BuildConfig.SUPABASE_PROJECT_REF,
+                supabaseUrl = baseUrl,
+                publishableKey = publishableKey
+            )
+        }.exceptionOrNull()
+        if (validationError != null) {
+            return@withContext BackendCallResult.Unavailable(
+                validationError.message ?: "Supabase configuration is invalid."
+            )
         }
 
         try {
