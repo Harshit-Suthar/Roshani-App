@@ -46,6 +46,7 @@ interface TableStore {
 interface MockControls {
   failProfileStatusUpdate?: boolean;
   failAuthUpdateOnCount?: number;
+  failListUsers?: boolean;
   authDirectoryUsers?: Array<{ id: string; email: string }>;
 }
 
@@ -285,6 +286,9 @@ function createPhase4MockClient(controls: MockControls = {}): {
       },
       admin: {
         listUsers: (params?: { page?: number; perPage?: number }) => {
+          if (controls.failListUsers) {
+            return Promise.resolve({ data: null, error: { message: "Simulated Auth listUsers outage" } });
+          }
           const allUsers = (controls.authDirectoryUsers ?? [
             ...Object.values(tokens).map((u) => ({ id: u.id, email: u.email })),
             { id: STUDENT_2_ID, email: "student2@roshani.edu" },
@@ -1174,5 +1178,216 @@ Deno.test("Requirement K: user directory paginates beyond page cap and set_accou
       tables.auth_security_audit_logs.some((l) => l.event_type === "USER_STATUS_SYNC_INCONSISTENT"),
       true,
     );
+  }
+});
+
+Deno.test("Additional security regression coverage: delete_announcement, course-transfer block, list_alerts isolation, alert checks, reactivation rollback, and directory error", async () => {
+  const env = createTestEnv();
+
+  // 1. delete_announcement IDOR, REVIEWER read-only, cross-owner, and owner delete
+  {
+    const { client, tables } = createPhase4MockClient();
+    const COURSE_C_ID = "cccccccc-0000-4000-8000-000000000099";
+    tables.courses.push({
+      id: COURSE_C_ID,
+      title: "Course C",
+      instructor: "Faculty A",
+      instructor_id: FACULTY_A_ID,
+      category: "Mobile",
+      created_at: "2026-12-01T00:00:00Z",
+    });
+    tables.profiles.push({
+      id: REVIEWER_ID,
+      full_name: "Reviewer User",
+      phone: "",
+      bio: "",
+      role: "Faculty",
+      account_status: "ACTIVE",
+      created_at: "2026-12-01T00:00:00Z",
+    });
+    tables.faculty_course_assignments.push({
+      id: "fca-rev",
+      faculty_user_id: REVIEWER_ID,
+      course_id: COURSE_A_ID,
+      assignment_role: "REVIEWER",
+      is_active: true,
+      assigned_at: "2026-12-01T00:00:00Z",
+    });
+    tables.announcements = [
+      { id: ANN_GLOBAL_ID, title: "Global", message: "Msg", course_id: null, created_by: ADMIN_ID, created_at: "2026-12-01T00:00:00Z" },
+      { id: ANN_FAC_A_ID, title: "Own A", message: "Msg", course_id: COURSE_A_ID, created_by: FACULTY_A_ID, created_at: "2026-12-01T00:00:00Z" },
+      { id: ANN_FAC_B_ID, title: "Other B", message: "Msg", course_id: COURSE_B_ID, created_by: FACULTY_B_ID, created_at: "2026-12-01T00:00:00Z" },
+      { id: ANN_CO_INSTRUCTOR_A_DRAFT_ID, title: "Other Author A", message: "Msg", course_id: COURSE_A_ID, created_by: FACULTY_B_ID, created_at: "2026-12-01T00:00:00Z" },
+    ];
+
+    // Faculty A cannot transfer own Course A announcement to another writable Course C
+    const transferRes = await handleAdminManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-management", {
+        action: "save_announcement",
+        announcementId: ANN_FAC_A_ID,
+        title: "Transferred",
+        message: "Attempt move",
+        courseId: COURSE_C_ID,
+        audienceScope: "COURSE",
+      }, "token-faculty-a"),
+      { adminClient: client, env },
+    );
+    assertEquals(transferRes.status, 403);
+    assertEquals((await transferRes.json()).error.code, "FORBIDDEN_COURSE_TRANSFER");
+
+    // Faculty A cannot delete global, Course B, or another author's Course A announcement
+    const delGlobal = await handleAdminManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-management", {
+        action: "delete_announcement",
+        announcementId: ANN_GLOBAL_ID,
+      }, "token-faculty-a"),
+      { adminClient: client, env },
+    );
+    assertEquals(delGlobal.status, 403);
+
+    const delOtherCourse = await handleAdminManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-management", {
+        action: "delete_announcement",
+        announcementId: ANN_FAC_B_ID,
+      }, "token-faculty-a"),
+      { adminClient: client, env },
+    );
+    assertEquals(delOtherCourse.status, 403);
+
+    const delOtherAuthor = await handleAdminManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-management", {
+        action: "delete_announcement",
+        announcementId: ANN_CO_INSTRUCTOR_A_DRAFT_ID,
+      }, "token-faculty-a"),
+      { adminClient: client, env },
+    );
+    assertEquals(delOtherAuthor.status, 403);
+    assertEquals((await delOtherAuthor.json()).error.code, "FORBIDDEN_ANNOUNCEMENT_OWNER");
+
+    // REVIEWER cannot delete Course A announcement
+    const delReviewer = await handleAdminManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-management", {
+        action: "delete_announcement",
+        announcementId: ANN_FAC_A_ID,
+      }, "token-reviewer"),
+      { adminClient: client, env },
+    );
+    assertEquals(delReviewer.status, 403);
+
+    // Faculty A CAN delete own Course A announcement
+    const delOwn = await handleAdminManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-management", {
+        action: "delete_announcement",
+        announcementId: ANN_FAC_A_ID,
+      }, "token-faculty-a"),
+      { adminClient: client, env },
+    );
+    assertEquals(delOwn.status, 200);
+    assertEquals(tables.announcements.some((a) => a.id === ANN_FAC_A_ID), false);
+  }
+
+  // 2. list_alerts isolation and create_alert SECURITY / Admin recipient denials
+  {
+    const { client, tables } = createPhase4MockClient();
+    const NOTIF_FAC_A_ROLE_ID = "ffffffff-0000-4000-8000-000000000004";
+    const NOTIF_FAC_B_ROLE_ID = "ffffffff-0000-4000-8000-000000000005";
+    tables.management_notifications = [
+      { id: NOTIF_ADMIN_ID, title: "Admin", message: "Admin", alert_type: "SECURITY", severity: "CRITICAL", target_role: "Admin", recipient_user_id: null, course_id: null, batch_id: null, is_read: false, created_at: "2026-12-12T00:00:00Z" },
+      { id: NOTIF_FAC_A_ID, title: "Fac A Direct", message: "Direct", alert_type: "COURSE", severity: "INFO", target_role: "Faculty", recipient_user_id: FACULTY_A_ID, course_id: COURSE_A_ID, batch_id: null, is_read: false, created_at: "2026-12-12T00:00:00Z" },
+      { id: NOTIF_FAC_A_ROLE_ID, title: "Fac A Role Course", message: "Role A", alert_type: "COURSE", severity: "INFO", target_role: "Faculty", recipient_user_id: null, course_id: COURSE_A_ID, batch_id: null, is_read: false, created_at: "2026-12-12T00:00:00Z" },
+      { id: NOTIF_FAC_B_ID, title: "Fac B Direct", message: "Direct B", alert_type: "COURSE", severity: "INFO", target_role: "Faculty", recipient_user_id: FACULTY_B_ID, course_id: COURSE_B_ID, batch_id: null, is_read: false, created_at: "2026-12-12T00:00:00Z" },
+      { id: NOTIF_FAC_B_ROLE_ID, title: "Fac B Role Course", message: "Role B", alert_type: "COURSE", severity: "INFO", target_role: "Faculty", recipient_user_id: null, course_id: COURSE_B_ID, batch_id: null, is_read: false, created_at: "2026-12-12T00:00:00Z" },
+    ];
+
+    const facAlertsRes = await handleAdminManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-management", { action: "list_alerts" }, "token-faculty-a"),
+      { adminClient: client, env },
+    );
+    assertEquals(facAlertsRes.status, 200);
+    const facAlertIds = ((await facAlertsRes.json()).items as Array<{ id: string }>).map((i) => i.id).sort();
+    assertEquals(facAlertIds, [NOTIF_FAC_A_ID, NOTIF_FAC_A_ROLE_ID].sort());
+
+    const secAlertRes = await handleAdminManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-management", {
+        action: "create_alert",
+        title: "Security",
+        message: "Should fail",
+        alertType: "SECURITY",
+        severity: "CRITICAL",
+        courseId: COURSE_A_ID,
+      }, "token-faculty-a"),
+      { adminClient: client, env },
+    );
+    assertEquals(secAlertRes.status, 403);
+    assertEquals((await secAlertRes.json()).error.code, "FORBIDDEN_ALERT_TYPE");
+
+    const adminRecipientRes = await handleAdminManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-management", {
+        action: "create_alert",
+        title: "Ping Admin",
+        message: "Should fail",
+        alertType: "COURSE",
+        severity: "INFO",
+        courseId: COURSE_A_ID,
+        recipientUserId: ADMIN_ID,
+      }, "token-faculty-a"),
+      { adminClient: client, env },
+    );
+    assertEquals(adminRecipientRes.status, 403);
+    assertEquals((await adminRecipientRes.json()).error.code, "FORBIDDEN_TARGET_ROLE");
+  }
+
+  // 3. set_account_status reactivation clears reason + rolls back to 876000h on DB failure
+  {
+    const { client, banCalls, tables } = createPhase4MockClient({ failProfileStatusUpdate: true });
+    const stu = tables.profiles.find((p) => p.id === STUDENT_1_ID)!;
+    stu.account_status = "SUSPENDED";
+    stu.status_reason = "Old suspension";
+
+    const failReactivateRes = await handleAdminUserManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-user-management", {
+        action: "set_account_status",
+        targetUserId: STUDENT_1_ID,
+        accountStatus: "ACTIVE",
+      }, "token-admin"),
+      { adminClient: client, env },
+    );
+    assertEquals(failReactivateRes.status, 500);
+    assertEquals(banCalls.length, 2);
+    assertEquals(banCalls[0].ban_duration, "none");
+    assertEquals(banCalls[1].ban_duration, "876000h");
+  }
+  {
+    const { client, banCalls, tables } = createPhase4MockClient();
+    const stu = tables.profiles.find((p) => p.id === STUDENT_1_ID)!;
+    stu.account_status = "SUSPENDED";
+    stu.status_reason = "Old suspension";
+
+    const okReactivateRes = await handleAdminUserManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-user-management", {
+        action: "set_account_status",
+        targetUserId: STUDENT_1_ID,
+        accountStatus: "ACTIVE",
+      }, "token-admin"),
+      { adminClient: client, env },
+    );
+    assertEquals(okReactivateRes.status, 200);
+    assertEquals(banCalls[0].ban_duration, "none");
+    const updatedStu = tables.profiles.find((p) => p.id === STUDENT_1_ID)!;
+    assertEquals(updatedStu.account_status, "ACTIVE");
+    assertEquals(updatedStu.status_reason, null);
+  }
+
+  // 4. fetchAuthUserDirectory fails closed with 502 on upstream listUsers outage
+  {
+    const { client } = createPhase4MockClient({ failListUsers: true });
+    const dirErrRes = await handleAdminUserManagement(
+      postJson("https://example.supabase.co/functions/v1/admin-user-management", {
+        action: "list_users",
+      }, "token-admin"),
+      { adminClient: client, env },
+    );
+    assertEquals(dirErrRes.status, 502);
+    assertEquals((await dirErrRes.json()).error.code, "AUTH_DIRECTORY_UNAVAILABLE");
   }
 });
