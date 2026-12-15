@@ -99,7 +99,10 @@ BEGIN
         (v_stu_1,    'P4 Stu 1',            'Student', 'ACTIVE'),
         (v_fac_susp, 'P4 Suspended Fac',    'Faculty', 'SUSPENDED'),
         (v_fac_rev,  'P4 Reviewer Fac',     'Faculty', 'ACTIVE')
-    ON CONFLICT (id) DO NOTHING;
+    ON CONFLICT (id) DO UPDATE
+        SET full_name = EXCLUDED.full_name,
+            role = EXCLUDED.role,
+            account_status = EXCLUDED.account_status;
 
     INSERT INTO public.courses (id, title, instructor, description, duration, category, status, instructor_id)
     VALUES

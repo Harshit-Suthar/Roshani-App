@@ -121,10 +121,14 @@ BEGIN
         (v_fac_b, 'P3 Fac B', 'Faculty'),
         (v_stu_1, 'P3 Stu 1', 'Student'),
         (v_stu_2, 'P3 Stu 2', 'Student')
-    ON CONFLICT (id) DO NOTHING;
+    ON CONFLICT (id) DO UPDATE
+        SET full_name = EXCLUDED.full_name,
+            role = EXCLUDED.role;
 
     INSERT INTO public.courses (id, title, instructor, description, duration, category, status, instructor_id, enrollment_type)
-    VALUES (v_course, 'RLS Test Course', 'Fac A', 'Test course', '4 Weeks', 'Security', 'published', v_fac_a, 'approval_required');
+    VALUES
+        (v_course, 'RLS Test Course', 'Fac A', 'Test course', '4 Weeks', 'Security', 'published', v_fac_a, 'approval_required'),
+        ('bbbbbbbb-0000-4000-8000-000000000099', 'RLS Draft Course', 'Fac A', 'Draft course', '2 Weeks', 'Security', 'draft', v_fac_a, 'open');
 
     INSERT INTO public.course_sections (id, course_id, title, sort_order, is_published)
     VALUES (v_sec, v_course, 'Sec 1', 0, true);
@@ -148,6 +152,10 @@ BEGIN
     -- Impersonate Student 1
     PERFORM set_config('role', 'authenticated', true);
     PERFORM set_config('request.jwt.claims', json_build_object('sub', v_stu_1, 'role', 'authenticated')::TEXT, true);
+
+    -- Test 0: Student 1 CANNOT read draft courses (ensures legacy "Authenticated users view courses" policy was dropped)
+    SELECT COUNT(*) INTO v_enr_cnt FROM public.courses WHERE id = 'bbbbbbbb-0000-4000-8000-000000000099';
+    ASSERT v_enr_cnt = 0, 'FAIL: student must not read draft courses';
 
     -- Test 1: Student 1 enroll_in_course on approval_required yields 'pending'
     PERFORM public.enroll_in_course(v_course);

@@ -149,6 +149,7 @@ DROP POLICY IF EXISTS "courses_update_owner_or_admin" ON public.courses;
 DROP POLICY IF EXISTS "courses_delete_owner_or_admin" ON public.courses;
 DROP POLICY IF EXISTS "Anyone can view courses" ON public.courses;
 DROP POLICY IF EXISTS "Authenticated users can view courses" ON public.courses;
+DROP POLICY IF EXISTS "Authenticated users view courses" ON public.courses;
 DROP POLICY IF EXISTS "Admins manage courses" ON public.courses;
 
 CREATE POLICY "courses_select_accessible"

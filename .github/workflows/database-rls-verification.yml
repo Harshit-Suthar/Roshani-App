@@ -44,6 +44,7 @@ jobs:
           set -euo pipefail
           has_profiles=false
           has_courses=false
+          has_signup_trigger=false
           while IFS= read -r migration_file; do
             base="$(basename "$migration_file")"
             if [[ "$base" < "20261211000001_phase2_auth_security.sql" ]]; then
@@ -53,12 +54,14 @@ jobs:
               if grep -Eiq "CREATE TABLE[[:space:]]+(IF NOT EXISTS[[:space:]]+)?(public\.)?courses\b" "$migration_file"; then
                 has_courses=true
               fi
+              if grep -Eiq "CREATE TRIGGER[[:space:]]+on_auth_user_created\b" "$migration_file"; then
+                has_signup_trigger=true
+              fi
             fi
           done < <(find supabase/migrations -maxdepth 1 -type f -name "*.sql" | sort)
 
-          if [[ "$has_profiles" != "true" || "$has_courses" != "true" ]]; then
-            echo "::error::Missing authoritative Phase 1 baseline migration in supabase/migrations/ (must create public.profiles and public.courses before 20261211000001_phase2_auth_security.sql)."
-            echo "Export the read-only schema from Supabase SQL Editor (see docs/CLOUD_DATABASE_RECOVERY_AND_CI.md), reconcile against Phase 2-4 migrations, obtain review, and commit the Phase 1 baseline migration."
+          if [[ "$has_profiles" != "true" || "$has_courses" != "true" || "$has_signup_trigger" != "true" ]]; then
+            echo "::error::Missing authoritative Phase 1 baseline migration objects in supabase/migrations/ (must create public.profiles, public.courses, and on_auth_user_created before 20261211000001_phase2_auth_security.sql)."
             exit 1
           fi
 
@@ -77,6 +80,77 @@ jobs:
           set -euo pipefail
           supabase start
 
+      - name: Verify chronological migration history & Auth signup trigger
+        run: |
+          set -euo pipefail
+          DB_CONN="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+
+          psql "$DB_CONN" -v ON_ERROR_STOP=1 <<'SQL' 2>&1 | tee baseline_verification.log
+          SELECT version, name
+          FROM supabase_migrations.schema_migrations
+          ORDER BY version;
+
+          DO $$
+          DECLARE
+              v_mig_count INT;
+              v_test_uid UUID := 'aaaaaaaa-9999-4000-8000-000000000001';
+              v_profile_name TEXT;
+              v_profile_role TEXT;
+              v_legacy_course_policy_cnt INT;
+          BEGIN
+              SELECT COUNT(*) INTO v_mig_count
+              FROM supabase_migrations.schema_migrations
+              WHERE version IN (
+                  '20261210000001',
+                  '20261211000001',
+                  '20261211000002',
+                  '20261214000001',
+                  '20261215000001'
+              );
+              ASSERT v_mig_count = 5, format('FAIL: expected 5 replayed migrations, found %s', v_mig_count);
+
+              SELECT COUNT(*) INTO v_legacy_course_policy_cnt
+              FROM pg_policies
+              WHERE schemaname = 'public'
+                AND tablename = 'courses'
+                AND policyname = 'Authenticated users view courses';
+              ASSERT v_legacy_course_policy_cnt = 0, 'FAIL: legacy public.courses policy was not dropped by Phase 3';
+
+              INSERT INTO auth.users (
+                  id, instance_id, aud, role, email, encrypted_password,
+                  email_confirmed_at, created_at, updated_at, raw_app_meta_data, raw_user_meta_data
+              ) VALUES (
+                  v_test_uid,
+                  '00000000-0000-0000-0000-000000000000',
+                  'authenticated',
+                  'authenticated',
+                  'p1-trigger-smoke@test.local',
+                  '$2a$10$testplaceholderhash',
+                  pg_catalog.now(),
+                  pg_catalog.now(),
+                  pg_catalog.now(),
+                  '{"provider":"email","providers":["email"]}'::jsonb,
+                  '{"name":"Phase1 Trigger Smoke"}'::jsonb
+              );
+
+              SELECT full_name, role
+              INTO v_profile_name, v_profile_role
+              FROM public.profiles
+              WHERE id = v_test_uid;
+
+              ASSERT v_profile_name = 'Phase1 Trigger Smoke', 'FAIL: on_auth_user_created did not copy raw_user_meta_data name';
+              ASSERT v_profile_role = 'Student', 'FAIL: on_auth_user_created did not default role to Student';
+
+              RAISE NOTICE 'BASELINE MIGRATIONS & AUTH TRIGGER VERIFICATION PASSED.';
+              RAISE EXCEPTION '__ROLLBACK_SMOKE_TEST__' USING ERRCODE = 'P0001';
+          EXCEPTION WHEN SQLSTATE 'P0001' THEN
+              IF SQLERRM <> '__ROLLBACK_SMOKE_TEST__' THEN
+                  RAISE;
+              END IF;
+          END $$;
+          SQL
+          grep -q "BASELINE MIGRATIONS & AUTH TRIGGER VERIFICATION PASSED" baseline_verification.log
+
       - name: Execute Phase 3 and Phase 4 RLS verification scripts
         run: |
           set -euo pipefail
@@ -89,6 +163,17 @@ jobs:
           echo "Running Phase 4 RLS verification..."
           psql "$DB_CONN" -v ON_ERROR_STOP=1 -f supabase/tests/phase4_rls_verification.sql 2>&1 | tee phase4_rls.log
           grep -q "ALL PHASE 4 BEHAVIORAL RLS CHECKS PASSED" phase4_rls.log
+
+      - name: Upload database verification logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: database-rls-verification-logs
+          if-no-files-found: ignore
+          path: |
+            baseline_verification.log
+            phase3_rls.log
+            phase4_rls.log
 
       - name: Stop ephemeral Supabase stack on temporary runner
         if: always()
