@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,6 +71,7 @@ class FacultyWorkspaceViewModel(
     val uiState: StateFlow<FacultyWorkspaceUiState> = _uiState.asStateFlow()
 
     fun configureActor(role: String, userId: String, email: String) {
+        if (!scope.isActive) return
         if (userId.isBlank() && email.isBlank()) {
             _uiState.value = FacultyWorkspaceUiState()
             return
@@ -396,6 +398,10 @@ class FacultyWorkspaceViewModel(
                 }
             }
         }
+    }
+
+    fun dispose() {
+        onCleared()
     }
 
     override fun onCleared() {

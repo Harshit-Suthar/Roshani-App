@@ -888,7 +888,10 @@ class SupabaseCourseRepository(
 
             if (courseDao != null) {
                 upsertCourseIntoRoom(courseDao, archived)
-                courseDao.archiveCourse(normalizedId)
+                courseDao.archiveCourse(
+                    courseId = normalizedId,
+                    updatedAt = com.example.learnhub.sync.ConflictResolver.parseIsoToEpochMs(archived.updatedAt)
+                )
             }
             CourseOperationResult.Success(archived)
         } catch (ce: CancellationException) {
@@ -933,7 +936,10 @@ class SupabaseCourseRepository(
 
             if (courseDao != null) {
                 upsertCourseIntoRoom(courseDao, restored)
-                courseDao.restoreCourse(normalizedId)
+                courseDao.restoreCourse(
+                    courseId = normalizedId,
+                    updatedAt = com.example.learnhub.sync.ConflictResolver.parseIsoToEpochMs(restored.updatedAt)
+                )
             }
             CourseOperationResult.Success(restored)
         } catch (ce: CancellationException) {

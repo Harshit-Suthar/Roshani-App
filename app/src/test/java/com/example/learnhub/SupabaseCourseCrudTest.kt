@@ -220,15 +220,15 @@ class SupabaseCourseCrudTest {
 
         override fun getAllCoursesForManagement(): Flow<List<CourseEntity>> = stateFlow
 
-        override suspend fun archiveCourse(courseId: String, archivedAt: Long) {
+        override suspend fun archiveCourse(courseId: String, archivedAt: Long, updatedAt: Long?) {
             val existing = coursesMap[courseId] ?: return
-            coursesMap[courseId] = existing.copy(isArchived = true, archivedAt = archivedAt)
+            coursesMap[courseId] = existing.copy(isArchived = true, archivedAt = archivedAt, updatedAt = updatedAt ?: existing.updatedAt)
             emitSnapshot()
         }
 
-        override suspend fun restoreCourse(courseId: String) {
+        override suspend fun restoreCourse(courseId: String, updatedAt: Long?) {
             val existing = coursesMap[courseId] ?: return
-            coursesMap[courseId] = existing.copy(isArchived = false, archivedAt = null)
+            coursesMap[courseId] = existing.copy(isArchived = false, archivedAt = null, updatedAt = updatedAt ?: existing.updatedAt)
             emitSnapshot()
         }
 
@@ -238,7 +238,8 @@ class SupabaseCourseCrudTest {
             instructor: String,
             description: String,
             duration: String,
-            category: String
+            category: String,
+            updatedAt: Long
         ) {
             val existing = coursesMap[courseId] ?: return
             coursesMap[courseId] = existing.copy(
@@ -246,7 +247,8 @@ class SupabaseCourseCrudTest {
                 instructor = instructor,
                 description = description,
                 duration = duration,
-                category = category
+                category = category,
+                updatedAt = updatedAt
             )
             emitSnapshot()
         }

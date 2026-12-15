@@ -210,11 +210,15 @@ class FakePhase4CourseDao : CourseDao {
         state.value = state.value.filterNot { it.id == course.id }
     }
     override fun getAllCoursesForManagement(): Flow<List<CourseEntity>> = state
-    override suspend fun archiveCourse(courseId: String, archivedAt: Long) {
-        state.value = state.value.map { if (it.id == courseId) it.copy(isArchived = true, archivedAt = archivedAt) else it }
+    override suspend fun archiveCourse(courseId: String, archivedAt: Long, updatedAt: Long?) {
+        state.value = state.value.map {
+            if (it.id == courseId) it.copy(isArchived = true, archivedAt = archivedAt, updatedAt = updatedAt ?: it.updatedAt) else it
+        }
     }
-    override suspend fun restoreCourse(courseId: String) {
-        state.value = state.value.map { if (it.id == courseId) it.copy(isArchived = false, archivedAt = null) else it }
+    override suspend fun restoreCourse(courseId: String, updatedAt: Long?) {
+        state.value = state.value.map {
+            if (it.id == courseId) it.copy(isArchived = false, archivedAt = null, updatedAt = updatedAt ?: it.updatedAt) else it
+        }
     }
     override suspend fun updateCourseDetailsById(
         courseId: String,
@@ -222,10 +226,11 @@ class FakePhase4CourseDao : CourseDao {
         instructor: String,
         description: String,
         duration: String,
-        category: String
+        category: String,
+        updatedAt: Long
     ) {
         state.value = state.value.map {
-            if (it.id == courseId) it.copy(title = title, instructor = instructor, description = description, duration = duration, category = category) else it
+            if (it.id == courseId) it.copy(title = title, instructor = instructor, description = description, duration = duration, category = category, updatedAt = updatedAt) else it
         }
     }
     override suspend fun deleteLessonProgressForCourse(courseId: String) {}

@@ -31,9 +31,14 @@ import io.github.jan.supabase.postgrest.query.Columns
 import io.github.jan.supabase.postgrest.query.Order
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 interface LmsRemoteDataSource {
@@ -89,7 +94,12 @@ interface LmsRemoteDataSource {
         throw UnsupportedOperationException("get_quiz_for_staff not implemented.")
     suspend fun upsertQuizQuestion(dto: SupabaseQuizQuestionWriteDto): SupabaseStudentQuizQuestionDto =
         throw UnsupportedOperationException("Quiz question upsert not implemented.")
-    suspend fun replaceQuizOptions(questionId: String, options: List<SupabaseQuizOptionWriteDto>): Boolean =
+    suspend fun replaceQuizOptions(
+        questionId: String,
+        quizId: String,
+        courseId: String,
+        options: List<SupabaseQuizOptionWriteDto>
+    ): Boolean =
         throw UnsupportedOperationException("Quiz options replace not implemented.")
     suspend fun deleteQuizQuestion(questionId: String): Boolean =
         throw UnsupportedOperationException("Quiz question delete not implemented.")
@@ -370,15 +380,39 @@ class PostgrestLmsRemoteDataSource : LmsRemoteDataSource {
 
     override suspend fun replaceQuizOptions(
         questionId: String,
+        quizId: String,
+        courseId: String,
         options: List<SupabaseQuizOptionWriteDto>
     ): Boolean = withContext(Dispatchers.IO) {
-        supabase.from("quiz_options").delete {
-            filter { eq("question_id", questionId) }
+        require(questionId.isNotBlank()) { "questionId is required for atomic replace_quiz_options." }
+        require(quizId.isNotBlank()) { "quizId is required for atomic replace_quiz_options." }
+        require(courseId.isNotBlank()) { "courseId is required for atomic replace_quiz_options." }
+        val optionsArray: JsonArray = buildJsonArray {
+            options.forEach { opt ->
+                add(
+                    buildJsonObject {
+                        put("id", opt.id)
+                        put("question_id", opt.questionId)
+                        put("course_id", opt.courseId)
+                        put("option_text", opt.optionText)
+                        put("is_correct", opt.isCorrect)
+                        put("sort_order", opt.sortOrder)
+                    }
+                )
+            }
         }
-        if (options.isNotEmpty()) {
-            supabase.from("quiz_options").insert(options)
-        }
-        true
+        val response = supabase.postgrest.rpc(
+            function = "replace_quiz_options",
+            parameters = buildJsonObject {
+                put("p_question_id", questionId)
+                put("p_quiz_id", quizId)
+                put("p_course_id", courseId)
+                put("p_options", optionsArray)
+            }
+        ).decodeAs<JsonObject>()
+        val replacedCount = response["replaced_count"]?.jsonPrimitive?.intOrNull
+            ?: response["replaced_count"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+        replacedCount != null && replacedCount == options.size
     }
 
     override suspend fun deleteQuizQuestion(questionId: String): Boolean =

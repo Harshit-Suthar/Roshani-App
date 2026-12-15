@@ -40,6 +40,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.time.Instant
 import java.util.UUID
 
@@ -125,7 +127,12 @@ class SyncEngine(
             updatedAt = now
         )
         val saved = syncDao.enqueueOrCoalesce(op, allowCoalesce = allowCoalesce)
-        if (triggerImmediateSync && sessionProvider.isAuthenticated() && sessionProvider.currentUserId() == saved.ownerUserId) {
+        if (
+            triggerImmediateSync &&
+            saved.status in SyncOpStatus.ACTIONABLE &&
+            sessionProvider.isAuthenticated() &&
+            sessionProvider.currentUserId() == saved.ownerUserId
+        ) {
             scheduler?.scheduleImmediate()
         }
         saved
@@ -175,7 +182,7 @@ class SyncEngine(
             entityType = SyncEntityType.COURSE,
             entityId = courseId,
             operationType = SyncOpType.DELETE,
-            payloadJson = """{"id":"$courseId"}""",
+            payloadJson = buildJsonObject { put("id", courseId) }.toString(),
             idempotencyKey = "${SyncEntityType.COURSE}:$courseId:delete:${UUID.randomUUID()}",
             allowCoalesce = true
         )
@@ -219,7 +226,7 @@ class SyncEngine(
         entityType = SyncEntityType.COURSE_SECTION,
         entityId = sectionId,
         operationType = SyncOpType.DELETE,
-        payloadJson = """{"id":"$sectionId"}""",
+        payloadJson = buildJsonObject { put("id", sectionId) }.toString(),
         allowCoalesce = true
     )
 
@@ -268,7 +275,7 @@ class SyncEngine(
         entityType = SyncEntityType.LESSON,
         entityId = lessonId,
         operationType = SyncOpType.DELETE,
-        payloadJson = """{"id":"$lessonId"}""",
+        payloadJson = buildJsonObject { put("id", lessonId) }.toString(),
         allowCoalesce = true
     )
 
@@ -296,7 +303,7 @@ class SyncEngine(
         entityType = SyncEntityType.LESSON_RESOURCE,
         entityId = resourceId,
         operationType = SyncOpType.DELETE,
-        payloadJson = """{"id":"$resourceId"}""",
+        payloadJson = buildJsonObject { put("id", resourceId) }.toString(),
         allowCoalesce = true
     )
 
@@ -391,7 +398,7 @@ class SyncEngine(
         entityType = SyncEntityType.QUIZ_QUESTION,
         entityId = questionId,
         operationType = SyncOpType.DELETE,
-        payloadJson = """{"id":"$questionId"}""",
+        payloadJson = buildJsonObject { put("id", questionId) }.toString(),
         allowCoalesce = true
     )
 
@@ -497,7 +504,7 @@ class SyncEngine(
         entityType = SyncEntityType.ANNOUNCEMENT,
         entityId = remoteId,
         operationType = SyncOpType.DELETE,
-        payloadJson = """{"remoteId":"$remoteId"}""",
+        payloadJson = buildJsonObject { put("remoteId", remoteId) }.toString(),
         allowCoalesce = true
     )
 
@@ -832,6 +839,7 @@ class SyncEngine(
                 sortOrder = payload.sortOrder
             )
         )
+        database.lessonResourceDao().updateSyncStatus(payload.id, SyncStatus.SYNCED)
         return ExecutionOutcome.Synced
     }
 
@@ -957,8 +965,10 @@ class SyncEngine(
                 sortOrder = payload.sortOrder
             )
         )
-        lmsRemote.replaceQuizOptions(
+        val replaced = lmsRemote.replaceQuizOptions(
             questionId = payload.id,
+            quizId = payload.quizId,
+            courseId = payload.courseId,
             options = payload.options.map {
                 SupabaseQuizOptionWriteDto(
                     id = it.id,
@@ -970,6 +980,10 @@ class SyncEngine(
                 )
             }
         )
+        if (!replaced) {
+            throw IllegalStateException("Atomic replace_quiz_options returned false for question ${payload.id}.")
+        }
+        database.quizDao().updateQuestionSyncStatus(payload.id, SyncStatus.SYNCED)
         return ExecutionOutcome.Synced
     }
 
@@ -1071,6 +1085,13 @@ class SyncEngine(
                         status = payload.status
                     )
                 )
+                if (op.ownerEmail.isNotBlank()) {
+                    database.assignmentDao().updateSubmissionSyncStatus(
+                        submissionId = payload.localSubmissionId,
+                        userEmail = op.ownerEmail,
+                        syncStatus = SyncStatus.SYNCED
+                    )
+                }
             }
             else -> {
                 val payload = json.decodeFromString<AssignmentSubmissionSyncPayload>(op.payloadJson)
@@ -1154,6 +1175,16 @@ class SyncEngine(
 
     private suspend fun markEntitySyncFailed(op: SyncOperationEntity, status: String) {
         when (op.entityType) {
+            // CourseEntity intentionally tracks provenance via syncSource rather than a syncStatus column.
+            SyncEntityType.COURSE_SECTION -> {
+                database.courseSectionDao().updateSyncStatus(op.entityId, status)
+            }
+            SyncEntityType.LESSON -> {
+                database.lessonDao().updateSyncStatus(op.entityId, status)
+            }
+            SyncEntityType.LESSON_RESOURCE -> {
+                database.lessonResourceDao().updateSyncStatus(op.entityId, status)
+            }
             SyncEntityType.ENROLLMENT -> {
                 val courseId = op.entityId.substringBefore(":")
                 if (op.ownerEmail.isNotBlank()) {
@@ -1164,6 +1195,25 @@ class SyncEngine(
                 val parts = op.entityId.split(":", limit = 2)
                 if (parts.size == 2 && op.ownerEmail.isNotBlank()) {
                     database.lessonProgressDao().updateSyncStatusByLessonUuid(op.ownerEmail, parts[0], parts[1], status)
+                }
+            }
+            SyncEntityType.QUIZ -> {
+                database.quizDao().updateSyncStatus(op.entityId, status)
+            }
+            SyncEntityType.QUIZ_QUESTION -> {
+                database.quizDao().updateQuestionSyncStatus(op.entityId, status)
+            }
+            SyncEntityType.QUIZ_ATTEMPT -> {
+                if (op.ownerEmail.isNotBlank()) {
+                    database.quizDao().updateAttemptSyncStatus(op.entityId, op.ownerEmail, status)
+                }
+            }
+            SyncEntityType.ASSIGNMENT -> {
+                database.assignmentDao().updateSyncStatus(op.entityId, status)
+            }
+            SyncEntityType.ASSIGNMENT_SUBMISSION -> {
+                if (op.ownerEmail.isNotBlank()) {
+                    database.assignmentDao().updateSubmissionSyncStatus(op.entityId, op.ownerEmail, status)
                 }
             }
             SyncEntityType.ANNOUNCEMENT -> {

@@ -175,4 +175,44 @@ class Phase4WorkspaceViewModelsTest {
         vm.saveScopedAnnouncement(null, "Lab Update", "Room 202", "course-1", null, "COURSE", true)
         assertEquals("Course announcement saved.", vm.uiState.value.statusBanner)
     }
+
+    @Test
+    fun adminViewModel_disposeCancelsScopeAndAvoidsDuplicateCollectors() = runBlocking {
+        val (gateway, repo, _) = setupEnvironment()
+        val vm = AdminWorkspaceViewModel(repo, Dispatchers.Unconfined)
+
+        vm.configureActor(AuthRoles.ADMIN, "admin-uuid", "admin@roshani.edu")
+        val initialCalls = gateway.calledActions.size
+        assertEquals(1, vm.uiState.value.courses.size)
+
+        // Repeated configureActor with identical actor must NOT re-trigger dashboard load or duplicate collectors
+        vm.configureActor(AuthRoles.ADMIN, "admin-uuid", "admin@roshani.edu")
+        assertEquals(initialCalls, gateway.calledActions.size)
+
+        // Sign-out clears actor state and cancels local course collector safely
+        vm.configureActor(AuthRoles.STUDENT, "", "")
+        assertEquals("", vm.uiState.value.actorUserId)
+
+        // Dispose cancels coroutine scope; subsequent calls become safe no-ops
+        vm.dispose()
+        val callsBeforeAfterDispose = gateway.calledActions.size
+        vm.configureActor(AuthRoles.ADMIN, "admin-uuid", "admin@roshani.edu")
+        assertEquals(callsBeforeAfterDispose, gateway.calledActions.size)
+        assertEquals("", vm.uiState.value.actorUserId)
+    }
+
+    @Test
+    fun facultyViewModel_disposeCancelsScopeSafely() = runBlocking {
+        val (gateway, repo, _) = setupEnvironment()
+        val vm = FacultyWorkspaceViewModel(repo, Dispatchers.Unconfined)
+
+        vm.configureActor(AuthRoles.FACULTY, "faculty-1-uuid", "meera@roshani.edu")
+        assertEquals("faculty-1-uuid", vm.uiState.value.actorUserId)
+
+        vm.dispose()
+        val callsBefore = gateway.calledActions.size
+        vm.configureActor(AuthRoles.FACULTY, "faculty-2-uuid", "other@roshani.edu")
+        assertEquals(callsBefore, gateway.calledActions.size)
+        assertEquals("faculty-1-uuid", vm.uiState.value.actorUserId)
+    }
 }

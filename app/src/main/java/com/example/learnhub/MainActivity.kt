@@ -1009,8 +1009,14 @@ fun LearnHubApp(
     val adminWorkspaceViewModel = remember(adminManagementRepository) {
         AdminWorkspaceViewModel(adminManagementRepository)
     }
+    DisposableEffect(adminWorkspaceViewModel) {
+        onDispose { adminWorkspaceViewModel.dispose() }
+    }
     val facultyWorkspaceViewModel = remember(adminManagementRepository) {
         FacultyWorkspaceViewModel(adminManagementRepository)
+    }
+    DisposableEffect(facultyWorkspaceViewModel) {
+        onDispose { facultyWorkspaceViewModel.dispose() }
     }
 
     var isSampleDataReady by remember {
@@ -2318,7 +2324,8 @@ fun LearnHubApp(
                                 instructor = instructor,
                                 description = description,
                                 duration = duration,
-                                category = category
+                                category = category,
+                                updatedAt = now
                             )
                             val uid = currentSupabaseUserId.ifBlank { null }
                             if (uid != null && existing != null) {
@@ -2342,16 +2349,21 @@ fun LearnHubApp(
 
                     onArchiveCourse = { course ->
                         scope.launch {
+                            val existing = courseDao.getCourseByIdOnce(course.id) ?: course
                             val now = System.currentTimeMillis()
-                            courseDao.archiveCourse(course.id, now)
+                            courseDao.archiveCourse(
+                                courseId = course.id,
+                                archivedAt = now,
+                                updatedAt = now
+                            )
                             val uid = currentSupabaseUserId.ifBlank { null }
                             if (uid != null) {
                                 syncEngine.enqueueCourseUpsert(
                                     ownerUserId = uid,
                                     ownerEmail = normalizedUserEmail,
-                                    course = course.copy(isArchived = true, status = "archived", archivedAt = now, updatedAt = now),
+                                    course = existing.copy(isArchived = true, status = "archived", archivedAt = now, updatedAt = now),
                                     isCreate = false,
-                                    baseUpdatedAt = course.updatedAt
+                                    baseUpdatedAt = existing.updatedAt
                                 )
                             }
                         }
@@ -2359,16 +2371,20 @@ fun LearnHubApp(
 
                     onRestoreCourse = { course ->
                         scope.launch {
+                            val existing = courseDao.getCourseByIdOnce(course.id) ?: course
                             val now = System.currentTimeMillis()
-                            courseDao.restoreCourse(course.id)
+                            courseDao.restoreCourse(
+                                courseId = course.id,
+                                updatedAt = now
+                            )
                             val uid = currentSupabaseUserId.ifBlank { null }
                             if (uid != null) {
                                 syncEngine.enqueueCourseUpsert(
                                     ownerUserId = uid,
                                     ownerEmail = normalizedUserEmail,
-                                    course = course.copy(isArchived = false, status = "published", archivedAt = null, updatedAt = now),
+                                    course = existing.copy(isArchived = false, status = "published", archivedAt = null, updatedAt = now),
                                     isCreate = false,
-                                    baseUpdatedAt = course.updatedAt
+                                    baseUpdatedAt = existing.updatedAt
                                 )
                             }
                         }

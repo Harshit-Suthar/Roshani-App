@@ -126,21 +126,27 @@ interface CourseDao {
     @Query("""
         UPDATE courses
         SET isArchived = 1,
-            archivedAt = :archivedAt
+            archivedAt = :archivedAt,
+            updatedAt = COALESCE(:updatedAt, updatedAt)
         WHERE id = :courseId
     """)
     suspend fun archiveCourse(
         courseId: String,
-        archivedAt: Long = System.currentTimeMillis()
+        archivedAt: Long = System.currentTimeMillis(),
+        updatedAt: Long? = archivedAt
     )
 
     @Query("""
         UPDATE courses
         SET isArchived = 0,
-            archivedAt = NULL
+            archivedAt = NULL,
+            updatedAt = COALESCE(:updatedAt, updatedAt)
         WHERE id = :courseId
     """)
-    suspend fun restoreCourse(courseId: String)
+    suspend fun restoreCourse(
+        courseId: String,
+        updatedAt: Long? = System.currentTimeMillis()
+    )
 
     @Query("""
         UPDATE courses
@@ -148,7 +154,8 @@ interface CourseDao {
             instructor = :instructor,
             description = :description,
             duration = :duration,
-            category = :category
+            category = :category,
+            updatedAt = :updatedAt
         WHERE id = :courseId
     """)
     suspend fun updateCourseDetailsById(
@@ -157,7 +164,8 @@ interface CourseDao {
         instructor: String,
         description: String,
         duration: String,
-        category: String
+        category: String,
+        updatedAt: Long = System.currentTimeMillis()
     )
 
     @Query("""

@@ -55,9 +55,32 @@ interface SyncOperationDao {
         updatedAt: Long
     ): Int
 
+    @Query("""
+        DELETE FROM sync_operations
+        WHERE id = :id
+          AND ownerUserId = :ownerUserId
+          AND operationType = 'CREATE'
+          AND status = 'PENDING'
+          AND retryCount = 0
+          AND lastAttemptAt IS NULL
+    """)
+    suspend fun deleteNeverAttemptedCreate(id: String, ownerUserId: String): Int
+
     /**
      * Atomically deduplicates by idempotencyKey and coalesces repeated PENDING/RETRY_SCHEDULED
      * mutations on the same mutable entity so offline edits do not generate duplicate cloud writes.
+     *
+     * Rules (strictly scoped by ownerUserId):
+     * - Never-attempted CREATE + DELETE (PENDING, retryCount = 0, lastAttemptAt = NULL):
+     *   cancels and deletes the CREATE row outright (no remote DELETE queued), returning a
+     *   transient SyncOpStatus.CANCELLED marker.
+     * - Already-attempted CREATE (RETRY_SCHEDULED / lastAttemptAt != NULL / retryCount > 0) + DELETE:
+     *   replaces with DELETE because the server may have committed the CREATE before timeout.
+     * - In-flight PROCESSING or SYNCED CREATE + DELETE:
+     *   not matched by findCoalescablePendingOperation, so a recoverable DELETE is queued normally.
+     * - CREATE + UPDATE: stays CREATE with latest payloadJson.
+     * - UPDATE + UPDATE: keeps original baseUpdatedAt while updating payloadJson.
+     * - UPDATE + DELETE: replaces with DELETE because the entity exists remotely.
      */
     @Transaction
     suspend fun enqueueOrCoalesce(
@@ -74,7 +97,23 @@ interface SyncOperationDao {
                 entityId = operation.entityId
             )
             if (existing != null) {
-                // If creating offline then deleting offline before any sync, cancel pending CREATE outright
+                if (
+                    existing.operationType == SyncOpType.CREATE &&
+                    operation.operationType == SyncOpType.DELETE &&
+                    existing.status == SyncOpStatus.PENDING &&
+                    existing.retryCount == 0 &&
+                    existing.lastAttemptAt == null
+                ) {
+                    val deletedRows = deleteNeverAttemptedCreate(existing.id, operation.ownerUserId)
+                    if (deletedRows > 0) {
+                        return existing.copy(
+                            operationType = SyncOpType.DELETE,
+                            status = SyncOpStatus.CANCELLED,
+                            updatedAt = operation.updatedAt
+                        )
+                    }
+                }
+
                 val resolvedOpType = if (
                     existing.operationType == SyncOpType.CREATE &&
                     operation.operationType == SyncOpType.UPDATE

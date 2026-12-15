@@ -1,0 +1,63 @@
+# PHASE B.2 — Final Report
+
+## A. Branch & Git Baseline
+- Repository: `Harshit-Suthar/Roshani-App`
+- Base branch: `phase-b-staging-validation` @ `df40c1c6be706439d88072160ebd0f00513026c0` (verified via `git fetch origin` and `git merge-base --is-ancestor`).
+- Active branch: `phase-b2-sync-defect-remediation` (clean creation, no merge, no force-push, no history rewrite).
+- Protected branches (`main`, `phase-b-cloud-sync`, `phase-b-staging-validation`, `phase-a-database-baseline-verification`, `phase-a2-database-security-remediation`) remain untouched.
+
+## B. Production Environment Safety
+- Production Supabase project **`kwglzrrtjukqjdwzcprn`** (`Roshani App`) remained **strictly untouched**: zero migrations applied, zero DDL/DML executed, zero Edge Functions deployed, zero Auth/secret/RLS changes, zero live write tests.
+- No non-production staging project exists (**B1-12** remains an external blocker).
+
+## C. Defect Remediation Summary
+See [`docs/PHASE_B2_DEFECT_REMEDIATION.md`](docs/PHASE_B2_DEFECT_REMEDIATION.md):
+- **B1-04 (HIGH):** Replaced non-atomic `DELETE` + `INSERT` in `replaceQuizOptions` with additive transactional `SECURITY DEFINER` RPC `public.replace_quiz_options(UUID, UUID, UUID, JSONB)`, SQL verification script, dual-path CI workflow updates, and Android client + instrumented test coverage.
+- **B1-05 (MEDIUM):** Fixed `SyncOperationDao.enqueueOrCoalesce` so never-attempted offline `CREATE + DELETE` (and `CREATE + UPDATE + DELETE`) cancels outright with `SyncOpStatus.CANCELLED` and skips unnecessary WorkManager scheduling, while preserving `PROCESSING`, `SYNCED`, and already-attempted `CREATE` safety, `UPDATE + UPDATE` base version chaining, `UPDATE + DELETE` replacement, and strict owner isolation.
+- **B1-06 (MEDIUM):** Updated `CourseDao.updateCourseDetailsById`, `archiveCourse`, and `restoreCourse` to persist `updatedAt`, aligned `MainActivity.kt` course mutations to fetch latest local state and pass matching `now`/`baseUpdatedAt`, and stopped `SupabaseCourseRepository.archiveCourse`/`restoreCourse` from overwriting server timestamps with local clock time.
+- **B1-09 (LOW):** Added `updateSyncStatus` helpers in `Phase3Daos.kt` (no Room schema change) and wired `SyncEngine.markEntitySyncFailed` across all 11 supported entities with strict `ownerEmail` scoping on account-owned records and no overwrite of retryable transient ops. `CourseEntity` intentionally uses `syncSource`.
+- **B1-10 (LOW):** Hardened `AdminWorkspaceViewModel` and `FacultyWorkspaceViewModel` coroutine lifecycle (single `observeCoursesJob` cancelled on sign-out and `onCleared()`, `dispose()` helper, `scope.isActive` guard, `DisposableEffect` cleanup in `MainActivity.kt`).
+- **Bonus Audit Fixes:**
+  - **B2-A1 (HIGH):** Fixed `ConflictResolver.parseIsoToEpochMs` to parse PostgreSQL/PostgREST `TIMESTAMPTZ` offsets (`+00:00`, `+05:30`, microseconds) via `OffsetDateTime.parse` with `Instant.parse` fallback.
+  - **B2-A2 (LOW):** Replaced raw string JSON interpolation for delete sync payloads with `buildJsonObject`.
+
+## D. Sync Reliability Audit
+See [`docs/PHASE_B2_SYNC_RELIABILITY_AUDIT.md`](docs/PHASE_B2_SYNC_RELIABILITY_AUDIT.md). All 10 dimensions audited; concrete in-scope defects fixed; intentional behaviors and deferred items documented honestly.
+
+## E. Database Migration & Schema Status
+See [`docs/PHASE_B2_DATABASE_MIGRATION.md`](docs/PHASE_B2_DATABASE_MIGRATION.md).
+- Room database version: **v15** (unchanged; zero new Room migration needed).
+- New Supabase migration: `supabase/migrations/20261217000001_phase_b2_atomic_quiz_options.sql`.
+- New SQL test: `supabase/tests/phase_b2_atomic_quiz_options_verification.sql`.
+- Historical migrations untouched.
+
+## F. Verification Results
+See [`docs/PHASE_B2_TEST_REPORT.md`](docs/PHASE_B2_TEST_REPORT.md).
+- `deno check`: **9/9** Edge Functions, **0** failures.
+- `deno test --allow-env supabase/functions`: **28 passed | 0 failed**.
+- `:app:testDebugUnitTest --rerun-tasks`: **58/58** passed (`0` fail, `0` err, `0` skip).
+- `:app:lintDebug`: **0** errors, **39** warnings.
+- `:app:assembleDebug`: **BUILD SUCCESSFUL**.
+- `:app:connectedDebugAndroidTest` (`Medium_Phone(AVD) - 17`):
+  - Full run: **71/72** (`1` assertion typo in new `b104` test expecting `1` RPC call instead of `2` across fail + retry).
+  - Targeted re-run of `PhaseBSyncInstrumentedTest` after fixing only that assertion: **12/12** passed (`0` fail, `0` err, `0` skip).
+- Local PostgreSQL (`docker`/`psql`): **UNAVAILABLE** locally.
+- GitHub Actions CI for `20261217000001_phase_b2_atomic_quiz_options.sql`: **PENDING PUSH** (to be checked immediately after push; `gh` CLI is not installed locally).
+
+## G. Seven-Module Regression Matrix
+See [`docs/PHASE_B2_SEVEN_MODULE_REGRESSION_MATRIX.md`](docs/PHASE_B2_SEVEN_MODULE_REGRESSION_MATRIX.md).
+
+## H. Deferred Items / Open Risks
+- **B1-12 (BLOCKER, Env):** Dedicated non-production Supabase staging project not yet provisioned; live Android-to-Supabase staging tests cannot run.
+- **B1-07 / B1-08 / B1-11:** Optional future enhancements (`lastAccessedAt` sync, quiz/assignment delete UI, sync-status observability drawer).
+
+## I. Files Created / Modified
+- **SQL & CI:** `supabase/migrations/20261217000001_phase_b2_atomic_quiz_options.sql`, `supabase/tests/phase_b2_atomic_quiz_options_verification.sql`, `.github/workflows/database-rls-verification.yml`.
+- **Android Production:** `LmsRemoteDataSources.kt`, `SyncEntities.kt`, `SyncOperationDao.kt`, `SyncPolicies.kt`, `SyncEngine.kt`, `CourseDao.kt`, `Phase3Daos.kt`, `SupabaseCourseRepository.kt`, `MainActivity.kt`, `AdminWorkspaceViewModel.kt`, `FacultyWorkspaceViewModel.kt`.
+- **Tests:** `PhaseBSyncPoliciesAndQueueTest.kt`, `Phase4WorkspaceViewModelsTest.kt`, `PhaseBSyncInstrumentedTest.kt`, `PhaseBRepositorySyncTest.kt`, `Phase4TestFakes.kt`, `SupabaseCourseCrudTest.kt`.
+- **Documentation:** `PHASE_B2_FINAL_REPORT.md`, `docs/PHASE_B2_DEFECT_REMEDIATION.md`, `docs/PHASE_B2_SYNC_RELIABILITY_AUDIT.md`, `docs/PHASE_B2_DATABASE_MIGRATION.md`, `docs/PHASE_B2_TEST_REPORT.md`, `docs/PHASE_B2_SEVEN_MODULE_REGRESSION_MATRIX.md`.
+
+## J. Final Verdict
+All 5 B1 code defects (**B1-04**, **B1-05**, **B1-06**, **B1-09**, **B1-10**) plus 2 audit findings (**B2-A1**, **B2-A2**) are implemented and verified by JVM unit tests, Deno checks/tests, Android lint, debug build, and instrumented tests on `emulator-5554`. Because local PostgreSQL is unavailable and live GitHub Actions CI verification of the new B.2 SQL migration has not yet been confirmed (and no staging Supabase project exists), the honest verdict at this point is:
+
+PHASE B.2 PARTIALLY COMPLETED

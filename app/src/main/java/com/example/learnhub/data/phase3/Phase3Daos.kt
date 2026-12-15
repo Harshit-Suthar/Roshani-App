@@ -34,6 +34,9 @@ interface CourseSectionDao {
     @Query("UPDATE course_sections SET sortOrder = :sortOrder, updatedAt = :updatedAt WHERE id = :sectionId")
     suspend fun updateSortOrder(sectionId: String, sortOrder: Int, updatedAt: Long = System.currentTimeMillis())
 
+    @Query("UPDATE course_sections SET syncStatus = :syncStatus WHERE id = :sectionId")
+    suspend fun updateSyncStatus(sectionId: String, syncStatus: String)
+
     @Query("DELETE FROM course_sections WHERE id = :sectionId")
     suspend fun deleteSectionById(sectionId: String)
 
@@ -126,6 +129,9 @@ interface LessonDao {
     @Query("UPDATE lessons SET sortOrder = :sortOrder, updatedAt = :updatedAt WHERE id = :lessonId")
     suspend fun updateSortOrder(lessonId: String, sortOrder: Int, updatedAt: Long = System.currentTimeMillis())
 
+    @Query("UPDATE lessons SET syncStatus = :syncStatus WHERE id = :lessonId")
+    suspend fun updateSyncStatus(lessonId: String, syncStatus: String)
+
     @Query("DELETE FROM lessons WHERE id = :lessonId")
     suspend fun deleteLessonById(lessonId: String)
 
@@ -153,6 +159,9 @@ interface LessonResourceDao {
 
     @Query("SELECT * FROM lesson_resources WHERE lessonId = :lessonId ORDER BY sortOrder ASC, createdAt ASC")
     suspend fun getResourcesForLessonOnce(lessonId: String): List<LessonResourceEntity>
+
+    @Query("UPDATE lesson_resources SET syncStatus = :syncStatus WHERE id = :resourceId")
+    suspend fun updateSyncStatus(resourceId: String, syncStatus: String)
 
     @Query("DELETE FROM lesson_resources WHERE id = :resourceId")
     suspend fun deleteResourceById(resourceId: String)
@@ -232,6 +241,20 @@ interface QuizDao {
 
     @Query("DELETE FROM quiz_options WHERE questionId = :questionId")
     suspend fun deleteOptionsForQuestion(questionId: String)
+
+    @Query("UPDATE quizzes SET syncStatus = :syncStatus WHERE id = :quizId")
+    suspend fun updateSyncStatus(quizId: String, syncStatus: String)
+
+    @Query("UPDATE quiz_questions SET syncStatus = :syncStatus WHERE id = :questionId")
+    suspend fun updateQuestionSyncStatus(questionId: String, syncStatus: String)
+
+    @Query("""
+        UPDATE quiz_attempts
+        SET syncStatus = :syncStatus
+        WHERE id = :attemptId
+          AND LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+    """)
+    suspend fun updateAttemptSyncStatus(attemptId: String, userEmail: String, syncStatus: String)
 
     @Query("DELETE FROM quiz_questions WHERE id = :questionId")
     suspend fun deleteQuestionById(questionId: String)
@@ -373,6 +396,17 @@ interface AssignmentDao {
 
     @Query("SELECT * FROM assignment_submissions WHERE id = :submissionId LIMIT 1")
     suspend fun getSubmissionByIdOnce(submissionId: String): AssignmentSubmissionEntity?
+
+    @Query("UPDATE assignments SET syncStatus = :syncStatus WHERE id = :assignmentId")
+    suspend fun updateSyncStatus(assignmentId: String, syncStatus: String)
+
+    @Query("""
+        UPDATE assignment_submissions
+        SET syncStatus = :syncStatus
+        WHERE id = :submissionId
+          AND LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+    """)
+    suspend fun updateSubmissionSyncStatus(submissionId: String, userEmail: String, syncStatus: String)
 
     @Query("""
         UPDATE assignment_submissions

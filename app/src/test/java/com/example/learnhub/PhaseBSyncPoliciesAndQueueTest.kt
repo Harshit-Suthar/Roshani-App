@@ -178,4 +178,18 @@ class PhaseBSyncPoliciesAndQueueTest {
         assertNull(neither.completedAtMs)
         assertEquals(2_000L, neither.lastAccessedAtMs)
     }
+
+    @Test
+    fun parseIsoToEpochMs_handlesUtcZAndPostgresOffsetTimestamps() {
+        val zMs = ConflictResolver.parseIsoToEpochMs("2026-12-15T12:00:00Z")
+        val plusZeroMs = ConflictResolver.parseIsoToEpochMs("2026-12-15T12:00:00+00:00")
+        val microOffsetMs = ConflictResolver.parseIsoToEpochMs("2026-12-15T12:00:00.123456+00:00")
+        val istOffsetMs = ConflictResolver.parseIsoToEpochMs("2026-12-15T17:30:00+05:30")
+
+        assertEquals(zMs, plusZeroMs)
+        assertEquals(zMs, istOffsetMs)
+        assertEquals(microOffsetMs, zMs?.plus(123L))
+        assertNull(ConflictResolver.parseIsoToEpochMs(""))
+        assertNull(ConflictResolver.parseIsoToEpochMs("not-a-timestamp"))
+    }
 }

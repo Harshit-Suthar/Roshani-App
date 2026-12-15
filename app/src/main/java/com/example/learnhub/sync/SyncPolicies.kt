@@ -8,6 +8,7 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.time.Instant
+import java.time.OffsetDateTime
 import kotlin.math.min
 
 data class RetryDecision(
@@ -141,10 +142,15 @@ object ConflictResolver {
 
     fun parseIsoToEpochMs(iso: String?): Long? {
         if (iso.isNullOrBlank()) return null
+        val trimmed = iso.trim()
         return try {
-            Instant.parse(iso.trim()).toEpochMilli()
+            OffsetDateTime.parse(trimmed).toInstant().toEpochMilli()
         } catch (_: Exception) {
-            null
+            try {
+                Instant.parse(trimmed).toEpochMilli()
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 

@@ -311,9 +311,9 @@ class PhaseBRepositorySyncTest {
         override suspend fun countCoursesByTitle(title: String): Int = map.values.count { it.title == title }
         override suspend fun deleteCourse(course: CourseEntity) { map.remove(course.id) }
         override fun getAllCoursesForManagement(): Flow<List<CourseEntity>> = flowOf(map.values.toList())
-        override suspend fun archiveCourse(courseId: String, archivedAt: Long) { map[courseId]?.let { map[courseId] = it.copy(isArchived = true, archivedAt = archivedAt) } }
-        override suspend fun restoreCourse(courseId: String) { map[courseId]?.let { map[courseId] = it.copy(isArchived = false, archivedAt = null) } }
-        override suspend fun updateCourseDetailsById(courseId: String, title: String, instructor: String, description: String, duration: String, category: String) {}
+        override suspend fun archiveCourse(courseId: String, archivedAt: Long, updatedAt: Long?) { map[courseId]?.let { map[courseId] = it.copy(isArchived = true, archivedAt = archivedAt, updatedAt = updatedAt ?: it.updatedAt) } }
+        override suspend fun restoreCourse(courseId: String, updatedAt: Long?) { map[courseId]?.let { map[courseId] = it.copy(isArchived = false, archivedAt = null, updatedAt = updatedAt ?: it.updatedAt) } }
+        override suspend fun updateCourseDetailsById(courseId: String, title: String, instructor: String, description: String, duration: String, category: String, updatedAt: Long) { map[courseId]?.let { map[courseId] = it.copy(title = title, instructor = instructor, description = description, duration = duration, category = category, updatedAt = updatedAt) } }
         override suspend fun deleteLessonProgressForCourse(courseId: String) {}
         override suspend fun deleteQuizResultsForCourse(courseId: String) {}
         override suspend fun deleteEnrollmentsForCourse(courseId: String) {}
@@ -341,6 +341,7 @@ class PhaseBRepositorySyncTest {
         override suspend fun getSectionsForCourseOnce(courseId: String): List<CourseSectionEntity> = map.values.filter { it.courseId == courseId }
         override suspend fun getSectionByIdOnce(sectionId: String): CourseSectionEntity? = map[sectionId]
         override suspend fun updateSortOrder(sectionId: String, sortOrder: Int, updatedAt: Long) {}
+        override suspend fun updateSyncStatus(sectionId: String, syncStatus: String) { map[sectionId]?.let { map[sectionId] = it.copy(syncStatus = syncStatus) } }
         override suspend fun deleteSectionById(sectionId: String) { map.remove(sectionId) }
     }
 
@@ -359,6 +360,7 @@ class PhaseBRepositorySyncTest {
         override fun observePublishedLessonCountForCourse(courseId: String): Flow<Int> = flowOf(map.size)
         override suspend fun searchLessonsPaged(courseId: String, query: String, lessonType: String?, publishedOnly: Boolean, limit: Int, offset: Int): List<LessonEntity> = map.values.toList()
         override suspend fun updateSortOrder(lessonId: String, sortOrder: Int, updatedAt: Long) {}
+        override suspend fun updateSyncStatus(lessonId: String, syncStatus: String) { map[lessonId]?.let { map[lessonId] = it.copy(syncStatus = syncStatus) } }
         override suspend fun deleteLessonById(lessonId: String) { map.remove(lessonId) }
     }
 
@@ -369,6 +371,7 @@ class PhaseBRepositorySyncTest {
         override fun observeResourcesForLesson(lessonId: String): Flow<List<LessonResourceEntity>> = flowOf(map.values.toList())
         override fun observeResourcesForCourse(courseId: String): Flow<List<LessonResourceEntity>> = flowOf(map.values.toList())
         override suspend fun getResourcesForLessonOnce(lessonId: String): List<LessonResourceEntity> = map.values.filter { it.lessonId == lessonId }
+        override suspend fun updateSyncStatus(resourceId: String, syncStatus: String) { map[resourceId]?.let { map[resourceId] = it.copy(syncStatus = syncStatus) } }
         override suspend fun deleteResourceById(resourceId: String) { map.remove(resourceId) }
     }
 
@@ -436,6 +439,9 @@ class PhaseBRepositorySyncTest {
         override suspend fun getOptionsForQuestionOnce(questionId: String): List<QuizOptionEntity> = emptyList()
         override suspend fun getOptionsForQuizOnce(quizId: String): List<QuizOptionEntity> = emptyList()
         override suspend fun deleteOptionsForQuestion(questionId: String) {}
+        override suspend fun updateSyncStatus(quizId: String, syncStatus: String) { quizzes[quizId]?.let { quizzes[quizId] = it.copy(syncStatus = syncStatus) } }
+        override suspend fun updateQuestionSyncStatus(questionId: String, syncStatus: String) {}
+        override suspend fun updateAttemptSyncStatus(attemptId: String, userEmail: String, syncStatus: String) {}
         override suspend fun deleteQuestionById(questionId: String) {}
         override suspend fun deleteQuizById(quizId: String) { quizzes.remove(quizId) }
         override fun observeAttemptsForQuizAndUser(quizId: String, userEmail: String): Flow<List<QuizAttemptEntity>> = flowOf(emptyList())
@@ -462,6 +468,14 @@ class PhaseBRepositorySyncTest {
         override fun observeAllSubmissionsForAssignment(assignmentId: String): Flow<List<AssignmentSubmissionEntity>> = flowOf(submissions.values.toList())
         override fun observeSubmissionsForUser(userEmail: String): Flow<List<AssignmentSubmissionEntity>> = flowOf(submissions.values.toList())
         override suspend fun getSubmissionByIdOnce(submissionId: String): AssignmentSubmissionEntity? = submissions[submissionId]
+        override suspend fun updateSyncStatus(assignmentId: String, syncStatus: String) { assignments[assignmentId]?.let { assignments[assignmentId] = it.copy(syncStatus = syncStatus) } }
+        override suspend fun updateSubmissionSyncStatus(submissionId: String, userEmail: String, syncStatus: String) {
+            submissions[submissionId]?.let {
+                if (it.userEmail.equals(userEmail, ignoreCase = true)) {
+                    submissions[submissionId] = it.copy(syncStatus = syncStatus)
+                }
+            }
+        }
         override suspend fun gradeSubmission(submissionId: String, score: Int, feedback: String, status: String, gradedByUserId: String?, gradedAt: Long, syncStatus: String): Int = 1
     }
 

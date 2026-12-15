@@ -37,6 +37,8 @@ object SyncOpStatus {
     const val RETRY_SCHEDULED = "RETRY_SCHEDULED"
     const val CONFLICT = "CONFLICT"
     const val FAILED_PERMANENT = "FAILED_PERMANENT"
+    /** Transient in-memory return marker when an unsynced offline CREATE is cancelled by DELETE (never stored). */
+    const val CANCELLED = "CANCELLED"
 
     val UNRESOLVED = listOf(PENDING, PROCESSING, RETRY_SCHEDULED, CONFLICT)
     val ACTIONABLE = listOf(PENDING, RETRY_SCHEDULED)

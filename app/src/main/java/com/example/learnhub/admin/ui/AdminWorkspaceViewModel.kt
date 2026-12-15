@@ -24,8 +24,10 @@ import com.example.learnhub.phase3contract.CourseSummaryContract
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -109,10 +111,13 @@ class AdminWorkspaceViewModel(
     private val _uiState = MutableStateFlow(AdminWorkspaceUiState())
     val uiState: StateFlow<AdminWorkspaceUiState> = _uiState.asStateFlow()
 
-    private var observingCourses = false
+    private var observeCoursesJob: Job? = null
 
     fun configureActor(role: String, userId: String, email: String) {
+        if (!scope.isActive) return
         if (userId.isBlank() && email.isBlank()) {
+            observeCoursesJob?.cancel()
+            observeCoursesJob = null
             _uiState.update { current ->
                 AdminWorkspaceUiState(courses = current.courses)
             }
@@ -129,9 +134,8 @@ class AdminWorkspaceViewModel(
                 actorEmail = email
             )
         }
-        if (!observingCourses) {
-            observingCourses = true
-            scope.launch {
+        if (observeCoursesJob?.isActive != true) {
+            observeCoursesJob = scope.launch {
                 repository.observeLocalCourses().collect { localCourses ->
                     _uiState.update { it.copy(courses = localCourses) }
                 }
@@ -956,8 +960,14 @@ class AdminWorkspaceViewModel(
         }
     }
 
+    fun dispose() {
+        onCleared()
+    }
+
     override fun onCleared() {
         super.onCleared()
+        observeCoursesJob?.cancel()
+        observeCoursesJob = null
         scope.cancel()
     }
 }

@@ -37,13 +37,29 @@ import com.example.learnhub.lms.SupabaseStudentQuizOptionDto
 import com.example.learnhub.lms.SupabaseStudentQuizQuestionDto
 import com.example.learnhub.lms.SupabaseSubmissionInsertDto
 import com.example.learnhub.lms.SyncStatus
+import com.example.learnhub.data.AnnouncementEntity
+import com.example.learnhub.data.EnrollmentEntity
+import com.example.learnhub.data.phase3.AssignmentEntity
+import com.example.learnhub.data.phase3.AssignmentSubmissionEntity
+import com.example.learnhub.data.phase3.LessonResourceEntity
+import com.example.learnhub.data.phase3.QuizAttemptEntity
+import com.example.learnhub.data.phase3.QuizEntity
+import com.example.learnhub.data.phase3.QuizQuestionEntity
+import com.example.learnhub.lms.SupabaseQuizOptionWriteDto
+import com.example.learnhub.lms.SupabaseQuizQuestionWriteDto
+import com.example.learnhub.sync.AnnouncementSyncPayload
 import com.example.learnhub.sync.AssignmentSubmissionSyncPayload
 import com.example.learnhub.sync.CloudSyncWorker
+import com.example.learnhub.sync.LessonResourceSyncPayload
 import com.example.learnhub.sync.QuizAttemptSubmitPayload
+import com.example.learnhub.sync.QuizOptionSyncPayload
+import com.example.learnhub.sync.QuizQuestionSyncPayload
 import com.example.learnhub.sync.SyncEngine
+import com.example.learnhub.sync.SyncEntityType
 import com.example.learnhub.sync.SyncErrorCategory
 import com.example.learnhub.sync.SyncOpStatus
 import com.example.learnhub.sync.SyncOpType
+import com.example.learnhub.sync.SyncScheduler
 import com.example.learnhub.sync.SyncSessionProvider
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -332,6 +348,222 @@ class PhaseBSyncInstrumentedTest {
         assertEquals(WorkInfo.State.ENQUEUED, infos.first().state)
     }
 
+    @Test
+    fun b104_atomicQuizOptionsRpc_passesScope_handlesFailureAndRetry() = runBlocking {
+        val course = CourseEntity(id = "c-b104", title = "Quiz RPC", instructor = "A", description = "D", duration = "2 Weeks", category = "CS", updatedAt = fakeNowMs)
+        db.courseDao().insertCourse(course)
+        val quiz = QuizEntity(id = "q-b104", courseId = "c-b104", title = "Q", instructions = "I", isPublished = true, updatedAt = fakeNowMs)
+        db.quizDao().upsertQuiz(quiz)
+        val question = QuizQuestionEntity(id = "qq-b104", quizId = "q-b104", courseId = "c-b104", questionText = "2+2?", syncStatus = SyncStatus.PENDING_UPLOAD, updatedAt = fakeNowMs)
+        db.quizDao().upsertQuestion(question)
+
+        val payload = QuizQuestionSyncPayload(
+            id = "qq-b104",
+            quizId = "q-b104",
+            courseId = "c-b104",
+            questionText = "2+2?",
+            options = listOf(
+                QuizOptionSyncPayload("opt-1", "qq-b104", "c-b104", "4", true, 0),
+                QuizOptionSyncPayload("opt-2", "qq-b104", "c-b104", "5", false, 1)
+            )
+        )
+
+        // When atomic RPC returns false -> op fails permanently and question is marked SYNC_FAILED
+        lmsRemote.replaceQuizOptionsResult = false
+        val op = engine.enqueueQuizQuestionUpsert(userA, emailA, payload)
+        val failRun = engine.processPendingOperations(userA)
+        assertEquals(1, failRun.failedPermanent)
+        assertEquals(SyncOpStatus.FAILED_PERMANENT, db.syncOperationDao().getByIdOnce(op.id)?.status)
+        assertEquals(SyncStatus.SYNC_FAILED, db.quizDao().getQuestionsForQuizOnce("q-b104").single().syncStatus)
+
+        // Manual retry after transient recovery -> passes exact quizId/courseId/options and marks question SYNCED
+        lmsRemote.replaceQuizOptionsResult = true
+        assertTrue(engine.resolveConflictRetryLocal(op.id, userA))
+        val okRun = engine.processPendingOperations(userA)
+        assertEquals(1, okRun.succeeded)
+        assertEquals(SyncOpStatus.SYNCED, db.syncOperationDao().getByIdOnce(op.id)?.status)
+        assertEquals(SyncStatus.SYNCED, db.quizDao().getQuestionsForQuizOnce("q-b104").single().syncStatus)
+        assertEquals(
+            listOf("qq-b104:q-b104:c-b104:2", "qq-b104:q-b104:c-b104:2"),
+            lmsRemote.replaceQuizOptionsCalls
+        )
+    }
+
+    @Test
+    fun b105_offlineCreateDeleteCoalescing_handlesAllEdgeCasesAndOwnerIsolation() = runBlocking {
+        val countingScheduler = CountingScheduler()
+        val localEngine = SyncEngine(
+            database = db,
+            courseRemote = courseRemote,
+            lmsRemote = lmsRemote,
+            sessionProvider = session,
+            scheduler = countingScheduler,
+            clockMs = { fakeNowMs }
+        )
+        val c1 = CourseEntity(id = "c-cancel", title = "Temp", instructor = "A", description = "D", duration = "1W", category = "CS", updatedAt = fakeNowMs)
+        val c2 = CourseEntity(id = "c-upd-del", title = "Temp2", instructor = "A", description = "D", duration = "1W", category = "CS", updatedAt = fakeNowMs)
+        val c3 = CourseEntity(id = "c-attempted", title = "Temp3", instructor = "A", description = "D", duration = "1W", category = "CS", updatedAt = fakeNowMs)
+        val c4 = CourseEntity(id = "c-inflight", title = "Temp4", instructor = "A", description = "D", duration = "1W", category = "CS", updatedAt = fakeNowMs)
+        val c5 = CourseEntity(id = "c-upd-upd", title = "Orig", instructor = "A", description = "D", duration = "1W", category = "CS", updatedAt = fakeNowMs)
+
+        // 1. CREATE (never attempted) + DELETE -> cancels outright, zero rows, no extra scheduleImmediate()
+        localEngine.enqueueCourseUpsert(userA, emailA, c1, isCreate = true)
+        val schedBeforeCancel = countingScheduler.immediateCount
+        val cancelled1 = localEngine.enqueueCourseDelete(userA, emailA, c1.id)
+        assertEquals(SyncOpStatus.CANCELLED, cancelled1.status)
+        assertEquals(schedBeforeCancel, countingScheduler.immediateCount)
+        assertTrue(db.syncOperationDao().getAllForOwnerOnce(userA).none { it.entityId == c1.id })
+
+        // 2. CREATE + UPDATE + DELETE (never attempted) -> cancels outright, zero rows
+        localEngine.enqueueCourseUpsert(userA, emailA, c2, isCreate = true)
+        localEngine.enqueueCourseUpsert(userA, emailA, c2.copy(title = "Edited", updatedAt = fakeNowMs + 100L), isCreate = false)
+        val cancelled2 = localEngine.enqueueCourseDelete(userA, emailA, c2.id)
+        assertEquals(SyncOpStatus.CANCELLED, cancelled2.status)
+        assertTrue(db.syncOperationDao().getAllForOwnerOnce(userA).none { it.entityId == c2.id })
+
+        // 3. Cross-user isolation: User B deleting same entityId does NOT cancel User A's pending CREATE
+        localEngine.enqueueCourseUpsert(userA, emailA, c1, isCreate = true)
+        val userBDel = localEngine.enqueueCourseDelete(userB, emailB, c1.id)
+        assertEquals(SyncOpStatus.PENDING, userBDel.status)
+        assertEquals(1, db.syncOperationDao().getAllForOwnerOnce(userA).count { it.entityId == c1.id && it.operationType == SyncOpType.CREATE })
+
+        // 4. Already-attempted CREATE (RETRY_SCHEDULED) + DELETE -> converts to DELETE safely
+        val op3 = localEngine.enqueueCourseUpsert(userA, emailA, c3, isCreate = true)
+        db.syncOperationDao().markRetryScheduled(op3.id, userA, 1, fakeNowMs + 5_000L, SyncErrorCategory.TRANSIENT_NETWORK, "timeout", fakeNowMs)
+        val del3 = localEngine.enqueueCourseDelete(userA, emailA, c3.id)
+        assertEquals(SyncOpType.DELETE, del3.operationType)
+        assertEquals(SyncOpStatus.PENDING, del3.status)
+
+        // 5. In-flight PROCESSING CREATE + DELETE -> keeps PROCESSING CREATE and queues separate DELETE
+        val op4 = localEngine.enqueueCourseUpsert(userA, emailA, c4, isCreate = true)
+        assertEquals(1, db.syncOperationDao().claimOperation(op4.id, userA, fakeNowMs))
+        val del4 = localEngine.enqueueCourseDelete(userA, emailA, c4.id)
+        assertEquals(SyncOpType.DELETE, del4.operationType)
+        assertEquals(SyncOpStatus.PENDING, del4.status)
+        assertEquals(2, db.syncOperationDao().getAllForOwnerOnce(userA).count { it.entityId == c4.id })
+
+        // 6. UPDATE + UPDATE preserves original baseUpdatedAt; UPDATE + DELETE replaces with DELETE
+        localEngine.enqueueCourseUpsert(userA, emailA, c5.copy(title = "Edit 1", updatedAt = fakeNowMs + 10L), isCreate = false, baseUpdatedAt = fakeNowMs)
+        val coalescedUpd = localEngine.enqueueCourseUpsert(userA, emailA, c5.copy(title = "Edit 2", updatedAt = fakeNowMs + 20L), isCreate = false, baseUpdatedAt = fakeNowMs + 10L)
+        assertEquals(SyncOpType.UPDATE, coalescedUpd.operationType)
+        assertEquals(fakeNowMs, coalescedUpd.baseUpdatedAt)
+        val updThenDel = localEngine.enqueueCourseDelete(userA, emailA, c5.id)
+        assertEquals(SyncOpType.DELETE, updThenDel.operationType)
+        assertEquals(SyncOpStatus.PENDING, updThenDel.status)
+    }
+
+    @Test
+    fun b106_courseDaoMutations_updateRoomTimestampConsistently_andPreserveNullServerTimestamp() = runBlocking {
+        val t0 = 1_700_000_000_000L
+        val t1 = t0 + 10_000L
+        val t2 = t0 + 20_000L
+        val t3 = t0 + 30_000L
+        val course = CourseEntity(id = "c-ts", title = "V1", instructor = "A", description = "D", duration = "2W", category = "CS", updatedAt = t0)
+        db.courseDao().insertCourse(course)
+
+        db.courseDao().updateCourseDetailsById("c-ts", "V2", "A", "D", "2W", "CS", updatedAt = t1)
+        assertEquals(t1, db.courseDao().getCourseByIdOnce("c-ts")?.updatedAt)
+
+        db.courseDao().archiveCourse("c-ts", archivedAt = t2, updatedAt = t2)
+        val archived = db.courseDao().getCourseByIdOnce("c-ts")!!
+        assertTrue(archived.isArchived)
+        assertEquals(t2, archived.archivedAt)
+        assertEquals(t2, archived.updatedAt)
+
+        // Passing updatedAt = null preserves existing timestamp (no fabricated server clock)
+        db.courseDao().restoreCourse("c-ts", updatedAt = null)
+        val restoredKeepTs = db.courseDao().getCourseByIdOnce("c-ts")!!
+        assertFalse(restoredKeepTs.isArchived)
+        assertEquals(t2, restoredKeepTs.updatedAt)
+
+        db.courseDao().restoreCourse("c-ts", updatedAt = t3)
+        assertEquals(t3, db.courseDao().getCourseByIdOnce("c-ts")?.updatedAt)
+
+        // Chained enqueue uses prior Room updatedAt as baseUpdatedAt
+        val op = engine.enqueueCourseUpsert(userA, emailA, restoredKeepTs.copy(updatedAt = t3), isCreate = false, baseUpdatedAt = t2)
+        assertEquals(t2, op.baseUpdatedAt)
+    }
+
+    @Test
+    fun b109_markEntitySyncFailed_updatesAllSupportedEntities_andRespectsOwnershipAndRetryability() = runBlocking {
+        val course = CourseEntity(id = "c-b109", title = "Course", instructor = "A", description = "D", duration = "2W", category = "CS", updatedAt = fakeNowMs)
+        val section = CourseSectionEntity(id = "sec-b109", courseId = "c-b109", title = "S1", syncStatus = SyncStatus.PENDING_UPLOAD, updatedAt = fakeNowMs)
+        val lesson = LessonEntity(id = "les-b109", courseId = "c-b109", sectionId = "sec-b109", legacyLessonNumber = 1, title = "L1", syncStatus = SyncStatus.PENDING_UPLOAD, updatedAt = fakeNowMs)
+        val resource = LessonResourceEntity(id = "res-b109", lessonId = "les-b109", courseId = "c-b109", title = "R1", url = "https://example.com/r", syncStatus = SyncStatus.PENDING_UPLOAD, updatedAt = fakeNowMs)
+        val quiz = QuizEntity(id = "quiz-b109", courseId = "c-b109", title = "Q1", instructions = "I", syncStatus = SyncStatus.PENDING_UPLOAD, updatedAt = fakeNowMs)
+        val question = QuizQuestionEntity(id = "qq-b109", quizId = "quiz-b109", courseId = "c-b109", questionText = "Q?", syncStatus = SyncStatus.PENDING_UPLOAD, updatedAt = fakeNowMs)
+        val attempt = QuizAttemptEntity(id = "att-b109", quizId = "quiz-b109", courseId = "c-b109", userEmail = emailA, userId = userA, syncStatus = SyncStatus.PENDING_UPLOAD)
+        val assignment = AssignmentEntity(id = "asg-b109", courseId = "c-b109", title = "A1", description = "D", syncStatus = SyncStatus.PENDING_UPLOAD, updatedAt = fakeNowMs)
+        val subA = AssignmentSubmissionEntity(id = "sub-b109", assignmentId = "asg-b109", courseId = "c-b109", userEmail = emailA, userId = userA, submissionText = "A", syncStatus = SyncStatus.PENDING_UPLOAD)
+        val enrollment = EnrollmentEntity(userEmail = emailA, courseId = "c-b109", userId = userA, status = "pending", syncStatus = SyncStatus.PENDING_UPLOAD, updatedAt = fakeNowMs)
+        val progress = LessonProgressEntity(userEmail = emailA, courseId = "c-b109", lessonId = 1, lessonTitle = "L1", completed = true, userId = userA, lessonUuid = "les-b109", syncStatus = SyncStatus.PENDING_UPLOAD)
+        val ann = AnnouncementEntity(title = "Ann", message = "Msg", remoteId = "ann-b109", courseId = "c-b109", courseTitle = "Course", date = fakeNowMs, isRead = false, syncStatus = SyncStatus.PENDING_UPLOAD)
+
+        db.courseDao().insertCourse(course)
+        db.courseSectionDao().upsertSection(section)
+        db.lessonDao().upsertLesson(lesson)
+        db.lessonResourceDao().upsertResource(resource)
+        db.quizDao().upsertQuiz(quiz)
+        db.quizDao().upsertQuestion(question)
+        db.quizDao().upsertAttempt(attempt)
+        db.assignmentDao().upsertAssignment(assignment)
+        db.assignmentDao().upsertSubmission(subA)
+        db.enrollmentDao().insertEnrollmentInternal(enrollment)
+        db.lessonProgressDao().markLessonCompletedInternal(progress)
+        db.announcementDao().insertAnnouncement(ann)
+
+        // Force permanent failures across entity types
+        lmsRemote.permanentFailure = SecurityException("42501 permission denied")
+
+        engine.enqueueSectionUpsert(userA, emailA, section, isCreate = true)
+        engine.enqueueLessonUpsert(userA, emailA, lesson, isCreate = true)
+        engine.enqueueResourceUpsert(userA, emailA, LessonResourceSyncPayload("res-b109", "les-b109", "c-b109", "R1", "link", "https://example.com/r"))
+        engine.enqueueQuizUpsert(userA, emailA, quiz, isCreate = true)
+        engine.enqueueQuizQuestionUpsert(userA, emailA, QuizQuestionSyncPayload("qq-b109", "quiz-b109", "c-b109", "Q?"))
+        engine.enqueueQuizAttemptSubmit(userA, emailA, QuizAttemptSubmitPayload("att-b109", "quiz-b109", "c-b109", "req-att-b109", emptyMap()))
+        engine.enqueueAssignmentUpsert(userA, emailA, assignment, isCreate = true)
+        engine.enqueueAssignmentSubmission(userA, emailA, AssignmentSubmissionSyncPayload("sub-b109", "asg-b109", "c-b109", "req-sub-b109", "A"))
+        engine.enqueueEnrollmentAction(userA, emailA, com.example.learnhub.sync.EnrollmentSyncPayload("c-b109", userA, emailA, "REQUEST"))
+        engine.enqueueLessonProgress(userA, emailA, com.example.learnhub.sync.LessonProgressSyncPayload("c-b109", "les-b109", "L1", true, fakeNowMs, fakeNowMs))
+        engine.enqueueAnnouncementUpsert(userA, emailA, AnnouncementSyncPayload(0, "ann-b109", "c-b109", "Ann", "Msg"), isCreate = true)
+
+        val run = engine.processPendingOperations(userA)
+        assertEquals(11, run.failedPermanent)
+
+        assertEquals(SyncStatus.SYNC_FAILED, db.courseSectionDao().getSectionByIdOnce("sec-b109")?.syncStatus)
+        assertEquals(SyncStatus.SYNC_FAILED, db.lessonDao().getLessonByIdOnce("les-b109")?.syncStatus)
+        assertEquals(SyncStatus.SYNC_FAILED, db.lessonResourceDao().getResourcesForLessonOnce("les-b109").single().syncStatus)
+        assertEquals(SyncStatus.SYNC_FAILED, db.quizDao().getQuizByIdOnce("quiz-b109")?.syncStatus)
+        assertEquals(SyncStatus.SYNC_FAILED, db.quizDao().getQuestionsForQuizOnce("quiz-b109").single().syncStatus)
+        assertEquals(SyncStatus.SYNC_FAILED, db.quizDao().getAttemptsForUserOnce(emailA).single().syncStatus)
+        assertEquals(SyncStatus.SYNC_FAILED, db.assignmentDao().getAssignmentByIdOnce("asg-b109")?.syncStatus)
+        assertEquals(SyncStatus.SYNC_FAILED, db.assignmentDao().getSubmissionByIdOnce("sub-b109")?.syncStatus)
+        assertEquals(SyncStatus.SYNC_FAILED, db.enrollmentDao().getEnrollmentOnce(emailA, "c-b109")?.syncStatus)
+        assertEquals(SyncStatus.SYNC_FAILED, db.lessonProgressDao().getProgressByLessonUuidOnce(emailA, "c-b109", "les-b109")?.syncStatus)
+        assertEquals(SyncStatus.SYNC_FAILED, db.announcementDao().getByRemoteIdOnce("ann-b109")?.syncStatus)
+
+        // Ownership isolation: User B's submission status query must NOT alter User A's row
+        db.assignmentDao().updateSubmissionSyncStatus("sub-b109", emailB, SyncStatus.SYNCED)
+        assertEquals(SyncStatus.SYNC_FAILED, db.assignmentDao().getSubmissionByIdOnce("sub-b109")?.syncStatus)
+        db.assignmentDao().updateSubmissionSyncStatus("sub-b109", emailA, SyncStatus.SYNCED)
+        assertEquals(SyncStatus.SYNCED, db.assignmentDao().getSubmissionByIdOnce("sub-b109")?.syncStatus)
+
+        // Transient retryable error must NOT mark entity SYNC_FAILED
+        db.courseSectionDao().upsertSection(section.copy(id = "sec-retry", syncStatus = SyncStatus.PENDING_UPLOAD))
+        lmsRemote.permanentFailure = IOException("transient timeout")
+        engine.enqueueSectionUpsert(userA, emailA, section.copy(id = "sec-retry"), isCreate = true)
+        val retryRun = engine.processPendingOperations(userA)
+        assertEquals(1, retryRun.retried)
+        assertEquals(SyncStatus.PENDING_UPLOAD, db.courseSectionDao().getSectionByIdOnce("sec-retry")?.syncStatus)
+    }
+
+    private class CountingScheduler : SyncScheduler {
+        var immediateCount = 0
+        override fun scheduleImmediate() { immediateCount++ }
+        override fun schedulePeriodic() {}
+        override fun cancelAll() {}
+    }
+
     private class MutableSession(private var uid: String?, private var email: String?) : SyncSessionProvider {
         override fun currentUserId(): String? = uid
         override fun currentUserEmail(): String? = email
@@ -364,25 +596,78 @@ class PhaseBSyncInstrumentedTest {
     private class FakeLmsRemote : LmsRemoteDataSource {
         val seenQuizReqIds = mutableListOf<String>()
         val remoteProgress = mutableListOf<SupabaseLessonProgressDto>()
+        val replaceQuizOptionsCalls = mutableListOf<String>()
+        var replaceQuizOptionsResult = true
         var throwDuplicateOnSubmission = false
+        var permanentFailure: Throwable? = null
+
+        private fun maybeFail() {
+            permanentFailure?.let { throw it }
+        }
+
         override suspend fun fetchSections(courseId: String): List<SupabaseCourseSectionDto> = emptyList()
+        override suspend fun upsertSection(dto: com.example.learnhub.lms.SupabaseCourseSectionWriteDto): SupabaseCourseSectionDto {
+            maybeFail()
+            return SupabaseCourseSectionDto(dto.id, dto.courseId, dto.title, dto.description, dto.sortOrder, dto.isPublished, Instant.now().toString(), Instant.now().toString())
+        }
         override suspend fun fetchLessons(courseId: String): List<SupabaseLessonDto> = emptyList()
+        override suspend fun upsertLesson(dto: com.example.learnhub.lms.SupabaseLessonWriteDto): SupabaseLessonDto {
+            maybeFail()
+            return SupabaseLessonDto(dto.id, dto.courseId, dto.sectionId, dto.legacyLessonNumber, dto.title, dto.description, dto.lessonType, dto.content, dto.mediaUrl, dto.duration, dto.sortOrder, dto.isPublished, dto.isPreview, Instant.now().toString(), Instant.now().toString())
+        }
         override suspend fun fetchResources(courseId: String): List<SupabaseLessonResourceDto> = emptyList()
-        override suspend fun enrollInCourse(courseId: String): EnrollCourseRpcResult = EnrollCourseRpcResult("e1", "active")
+        override suspend fun upsertResource(dto: com.example.learnhub.lms.SupabaseLessonResourceWriteDto): SupabaseLessonResourceDto {
+            maybeFail()
+            return SupabaseLessonResourceDto(dto.id, dto.lessonId, dto.courseId, dto.title, dto.resourceType, dto.url, dto.mimeType, dto.sortOrder)
+        }
+        override suspend fun enrollInCourse(courseId: String): EnrollCourseRpcResult {
+            maybeFail()
+            return EnrollCourseRpcResult("e1", "active")
+        }
         override suspend fun fetchMyEnrollments(userId: String): List<SupabaseEnrollmentDto> = emptyList()
         override suspend fun fetchMyLessonProgress(userId: String): List<SupabaseLessonProgressDto> = remoteProgress.toList()
+        override suspend fun upsertLessonProgress(dto: SupabaseLessonProgressDto): SupabaseLessonProgressDto {
+            maybeFail()
+            return dto
+        }
         override suspend fun fetchQuizzes(courseId: String): List<SupabaseQuizDto> = emptyList()
+        override suspend fun upsertQuiz(dto: com.example.learnhub.lms.SupabaseQuizWriteDto): SupabaseQuizDto {
+            maybeFail()
+            return SupabaseQuizDto(dto.id, dto.courseId, dto.lessonId, dto.title, dto.instructions, dto.passingPercentage, dto.maxAttempts, dto.isPublished, dto.availableFrom, dto.availableUntil, dto.createdBy, Instant.now().toString(), Instant.now().toString())
+        }
         override suspend fun fetchStudentQuestions(quizId: String): List<SupabaseStudentQuizQuestionDto> = emptyList()
         override suspend fun fetchStudentOptions(quizQuestionIds: List<String>): List<SupabaseStudentQuizOptionDto> = emptyList()
-        override suspend fun submitQuizAttempt(quizId: String, answers: Map<String, String>): SubmitQuizAttemptRpcResult =
-            SubmitQuizAttemptRpcResult("att-srv-1", 1, 1, 0, 0, 1, 1, 100f, true, Instant.now().toString())
+        override suspend fun upsertQuizQuestion(dto: SupabaseQuizQuestionWriteDto): SupabaseStudentQuizQuestionDto {
+            maybeFail()
+            return SupabaseStudentQuizQuestionDto(dto.id, dto.quizId, dto.courseId, dto.questionText, dto.questionType, dto.points, dto.sortOrder)
+        }
+        override suspend fun replaceQuizOptions(
+            questionId: String,
+            quizId: String,
+            courseId: String,
+            options: List<SupabaseQuizOptionWriteDto>
+        ): Boolean {
+            maybeFail()
+            replaceQuizOptionsCalls += "$questionId:$quizId:$courseId:${options.size}"
+            return replaceQuizOptionsResult
+        }
+        override suspend fun submitQuizAttempt(quizId: String, answers: Map<String, String>): SubmitQuizAttemptRpcResult {
+            maybeFail()
+            return SubmitQuizAttemptRpcResult("att-srv-1", 1, 1, 0, 0, 1, 1, 100f, true, Instant.now().toString())
+        }
         override suspend fun submitQuizAttemptIdempotent(quizId: String, answers: Map<String, String>, clientRequestId: String): SubmitQuizAttemptRpcResult {
+            maybeFail()
             seenQuizReqIds += clientRequestId
             return SubmitQuizAttemptRpcResult("att-srv-1", 1, 1, 0, 0, 1, 1, 100f, true, Instant.now().toString())
         }
         override suspend fun fetchAssignments(courseId: String): List<SupabaseAssignmentDto> = emptyList()
+        override suspend fun upsertAssignment(dto: com.example.learnhub.lms.SupabaseAssignmentWriteDto): SupabaseAssignmentDto {
+            maybeFail()
+            return SupabaseAssignmentDto(dto.id, dto.courseId, dto.lessonId, dto.title, dto.description, dto.dueAt, dto.maxScore, dto.isPublished, dto.createdBy, Instant.now().toString(), Instant.now().toString())
+        }
         override suspend fun fetchSubmissions(assignmentId: String): List<SupabaseAssignmentSubmissionDto> = emptyList()
         override suspend fun insertSubmission(dto: SupabaseSubmissionInsertDto): SupabaseAssignmentSubmissionDto {
+            maybeFail()
             if (throwDuplicateOnSubmission) {
                 throw IllegalStateException("duplicate key value violates unique constraint (23505)")
             }
@@ -392,7 +677,14 @@ class PhaseBSyncInstrumentedTest {
                 submittedAt = Instant.now().toString()
             )
         }
-        override suspend fun gradeSubmission(submissionId: String, score: Int, feedback: String, status: String): Boolean = true
+        override suspend fun gradeSubmission(submissionId: String, score: Int, feedback: String, status: String): Boolean {
+            maybeFail()
+            return true
+        }
         override suspend fun fetchAnnouncements(limit: Long, offset: Long): List<SupabaseAnnouncementDto> = emptyList()
+        override suspend fun upsertAnnouncement(dto: com.example.learnhub.lms.SupabaseAnnouncementWriteDto): SupabaseAnnouncementDto {
+            maybeFail()
+            return SupabaseAnnouncementDto(dto.id, dto.courseId, dto.title, dto.message, dto.targetAudience, dto.status, dto.createdBy, dto.publishedAt, Instant.now().toString(), Instant.now().toString())
+        }
     }
 }
