@@ -43,6 +43,7 @@ import com.example.learnhub.admin.data.Phase4ServiceLocator
 import com.example.learnhub.admin.ui.AdminWorkspaceScreen
 import com.example.learnhub.admin.ui.AdminWorkspaceViewModel
 import com.example.learnhub.data.phase3.LessonEntity
+import com.example.learnhub.data.phase3.PostgrestLmsRemoteDataSource
 import com.example.learnhub.faculty.ui.FacultyWorkspaceScreen
 import com.example.learnhub.faculty.ui.FacultyWorkspaceViewModel
 import com.example.learnhub.lms.AnnouncementRepository
@@ -55,6 +56,7 @@ import com.example.learnhub.lms.LearningDashboardRepository
 import com.example.learnhub.lms.LmsAuthorization
 import com.example.learnhub.lms.LmsResult
 import com.example.learnhub.lms.QuizRepository
+import com.example.learnhub.sync.SyncPayloadSanitizer
 import com.example.learnhub.sync.SyncServiceLocator
 import com.example.learnhub.ui.lms.AssignmentsScreen
 import com.example.learnhub.ui.lms.CurriculumManagementScreen
@@ -503,21 +505,23 @@ fun DashboardScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            if (AuthRoles.isStaff(normalizeUserRole(userRole))) {
+                Spacer(modifier = Modifier.height(10.dp))
 
-            OutlinedButton(
-                onClick = onCreateAnnouncement,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, SteelBlue.copy(alpha = 0.55f)),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = SurfaceTint,
-                    contentColor = RoyalNavy
-                )
-            ) {
-                Text("Create Announcement", fontWeight = FontWeight.SemiBold)
+                OutlinedButton(
+                    onClick = onCreateAnnouncement,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, SteelBlue.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = SurfaceTint,
+                        contentColor = RoyalNavy
+                    )
+                ) {
+                    Text("Create Announcement", fontWeight = FontWeight.SemiBold)
+                }
             }
 
             if (AuthRoles.isAdmin(normalizeUserRole(userRole))) {
@@ -930,8 +934,14 @@ fun LearnHubApp(
     val lmsEnrollmentRepository = remember(courseDao, enrollmentDao, syncEngine) {
         EnrollmentRepository(courseDao, enrollmentDao, syncEnqueuer = syncEngine)
     }
-    val quizRepository = remember(courseDao, quizDao, enrollmentDao, syncEngine) {
-        QuizRepository(courseDao, quizDao, enrollmentDao, syncEnqueuer = syncEngine)
+    val quizRepository = remember(courseDao, quizDao, enrollmentDao, syncEngine, databaseOverride) {
+        QuizRepository(
+            courseDao = courseDao,
+            quizDao = quizDao,
+            enrollmentDao = enrollmentDao,
+            remoteDataSource = if (databaseOverride == null) PostgrestLmsRemoteDataSource() else null,
+            syncEnqueuer = syncEngine
+        )
     }
     val assignmentRepository = remember(courseDao, assignmentDao, enrollmentDao, syncEngine) {
         AssignmentRepository(courseDao, assignmentDao, enrollmentDao, syncEngine)
@@ -1144,12 +1154,13 @@ fun LearnHubApp(
             }
         }
 
-        // Non-destructively sync paginated cloud courses into Room; offline failures keep cached courses
-        if (syncCloudOnLaunch) {
+        // Non-destructively sync paginated cloud courses into Room only when authenticated;
+        // offline failures keep cached courses and never leak raw HTTP URLs/headers.
+        if (syncCloudOnLaunch && currentSupabaseUserId.isNotBlank()) {
             val launchSyncResult = SupabaseCourseRepository().syncCoursesToRoom(courseDao)
             if (!launchSyncResult.isComplete && !launchSyncResult.errorMessage.isNullOrBlank()) {
                 cloudCourseSyncMessage =
-                    "Partial/offline sync (cached courses preserved): ${launchSyncResult.errorMessage}"
+                    "Partial/offline sync (cached courses preserved): ${SyncPayloadSanitizer.sanitizeErrorMessage(launchSyncResult.errorMessage)}"
             }
         }
     }
@@ -1165,9 +1176,12 @@ fun LearnHubApp(
                 activeUserId = currentSupabaseUserId,
                 activeEmail = normalizedUserEmail
             )
-            if (!pullResult.isComplete && !pullResult.errorMessage.isNullOrBlank()) {
-                cloudCourseSyncMessage =
-                    "Offline/partial sync (local changes preserved): ${pullResult.errorMessage}"
+            cloudCourseSyncMessage = if (pullResult.isComplete) {
+                null
+            } else if (!pullResult.errorMessage.isNullOrBlank()) {
+                "Offline/partial sync (local changes preserved): ${SyncPayloadSanitizer.sanitizeErrorMessage(pullResult.errorMessage)}"
+            } else {
+                cloudCourseSyncMessage
             }
         }
     }
@@ -1767,14 +1781,14 @@ fun LearnHubApp(
                                     cloudCourseSyncMessage = if (pullResult.isComplete) {
                                         "Synced ${pullResult.coursesSynced} course(s), pushed ${pushResult.succeeded} pending change(s)."
                                     } else {
-                                        "Partial/offline sync (cached data preserved): ${pullResult.errorMessage}"
+                                        "Partial/offline sync (cached data preserved): ${SyncPayloadSanitizer.sanitizeErrorMessage(pullResult.errorMessage)}"
                                     }
                                 } else {
                                     val result = SupabaseCourseRepository().syncCoursesToRoom(courseDao)
                                     cloudCourseSyncMessage = if (result.isComplete) {
                                         "Synced ${result.syncedCoursesCount} courses across ${result.pagesFetched} page(s)."
                                     } else {
-                                        "Partial/offline sync (cached courses preserved): ${result.errorMessage}"
+                                        "Partial/offline sync (cached courses preserved): ${SyncPayloadSanitizer.sanitizeErrorMessage(result.errorMessage)}"
                                     }
                                 }
                             } finally {
@@ -1834,6 +1848,11 @@ fun LearnHubApp(
                                         Toast.makeText(context, "Enrollment request submitted for approval.", Toast.LENGTH_LONG).show()
                                     } else {
                                         currentScreen = "learning"
+                                        if (currentSupabaseUserId.isNotBlank() && normalizedUserEmail.isNotBlank()) {
+                                            scope.launch {
+                                                syncEngine.pullCloudStateForUser(currentSupabaseUserId, normalizedUserEmail)
+                                            }
+                                        }
                                     }
                                 }
                                 is LmsResult.Failure -> {
@@ -1874,6 +1893,11 @@ fun LearnHubApp(
         }
 
         "lessons" -> {
+            LaunchedEffect(selectedCourseId, currentSupabaseUserId) {
+                if (selectedCourseId.isNotBlank() && currentSupabaseUserId.isNotBlank()) {
+                    syncEngine.pullCourseContent(selectedCourseId, currentSupabaseUserId)
+                }
+            }
             val activeCourseEntity = allCoursesForManagement.firstOrNull { it.id == selectedCourseId }
             val dbSections by remember(curriculumRepository, selectedCourseId) {
                 if (selectedCourseId.isBlank()) flowOf(emptyList())
@@ -1935,6 +1959,7 @@ fun LearnHubApp(
                         phase3ReturnScreen = "lessons"
                         currentScreen = "assignments"
                     },
+                    secondaryActionLabel = "Assignments",
                     onBack = {
                         currentScreen = "details"
                     }
@@ -3687,7 +3712,8 @@ fun LessonCatalogueScreen(
     onLessonSelected: (Lesson) -> Unit,
     onOpenQuiz: () -> Unit,
     onOpenQuizHistory: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    secondaryActionLabel: String = "Quiz History"
 ) {
     val totalLessons = chapters.sumOf { it.lessons.size }
     val progress = if (totalLessons > 0) {
@@ -3751,7 +3777,7 @@ fun LessonCatalogueScreen(
                     contentColor = RoyalNavy
                 )
             ) {
-                Text("Quiz History", fontWeight = FontWeight.SemiBold)
+                Text(secondaryActionLabel, fontWeight = FontWeight.SemiBold)
             }
         }
 

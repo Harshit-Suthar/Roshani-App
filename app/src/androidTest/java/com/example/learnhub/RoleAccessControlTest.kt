@@ -110,7 +110,7 @@ class RoleAccessControlTest {
         }
 
         composeRule.onNodeWithText("My Dashboard").assertIsDisplayed()
-        composeRule.onNodeWithText("Create Announcement").assertIsDisplayed()
+        composeRule.onNodeWithText("Create Announcement").assertDoesNotExist()
         composeRule.onNodeWithText("Manage Users").assertDoesNotExist()
         composeRule.onNodeWithText("Manage Courses").assertDoesNotExist()
     }

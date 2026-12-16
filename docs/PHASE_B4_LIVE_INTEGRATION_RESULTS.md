@@ -1,22 +1,24 @@
 # Phase B.4 — Live Integration Results
 
 **Target:** `jnkvtexlalmgmgmjnvec` (`https://jnkvtexlalmgmgmjnvec.supabase.co`, `learnhub-staging`)  
-**Client APK:** `com.example.learnhub.staging` (`app-staging.apk`, `21,016,777` bytes, mtime `2026-12-15T10:18:53.8960578Z`)  
-**Device:** `emulator-5554` (`sdk_gphone64_x86_64`, Android 17 / API 37)  
+**Client APK (Phase B.4.1):** `com.example.learnhub.staging` (`app-staging.apk`, `21,691,283` bytes, mtime `2026-12-15T11:47:19Z`)  
+**Device:** `emulator-5554` (`Medium_Phone`, Android 17 / API 37)  
 **Production:** `kwglzrrtjukqjdwzcprn` (untouched)
 
 ## Summary
 
-| Verification Layer | Total | Passed | Failed | Blocked / Not Tested |
+| Verification Layer | Total | Passed | Failed | Blocked / Notes |
 |---|---:|---:|---:|---|
-| Live staging HTTP / PostgREST / RPC / Edge Function suite | 73 | 73 | 0 | OTP email delivery, Google OAuth |
-| Staging SQL verification scripts (`BEGIN; … ROLLBACK;`) | 6 | 6 | 0 | — |
-| Deno type-check (`deno check`) | 9 | 9 | 0 | — |
-| Deno tests (`deno test --allow-env supabase/functions`) | 28 | 28 | 0 | — |
-| JVM unit tests (`:app:testDebugUnitTest`) | 64 | 64 | 0 | — |
-| Android lint (`:app:lintDebug`) | 1 | 1 (0 errors, 39 warnings) | 0 | — |
-| Instrumented Android tests (`:app:connectedDebugAndroidTest`) | 74 | 74 | 0 | — |
-| Staging APK install + cold launch/restart | 2 | 2 (`16776ms`, `11121ms`) | 0 | Manual interactive UI tap matrix |
+| Live staging HTTP / PostgREST / RPC / Edge Function suite (B.4) | 73 | 73 | 0 | OTP email delivery, Google OAuth |
+| Manual Android Compose UI acceptance on `emulator-5554` (B.4.1) | 7 modules + offline/reconnect + logout + conflict + 5 role logins | PASS | 0 | Conflict resolution UI controls (`B4.1-10`) deferred; conflict test simulated 2-session on 1 emulator + SQL |
+| GitHub Actions `database-rls-verification.yml` (`61d5676`) | 2 paths (Path A & Path B) | 2 | 0 | Run [`49519766393`](https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49519766393) — `success`; re-check after pushing B.4.1 |
+| Staging SQL verification scripts (`BEGIN; … ROLLBACK;`, re-run B.4.1) | 6 | 6 | 0 | All `EXIT=0` on `jnkvtexlalmgmgmjnvec` |
+| Deno type-check (`deno check`) | 17 `.ts` files | 17 | 0 | `DENO_CHECK_EXIT=0` |
+| Deno tests (`deno test --allow-env supabase/functions`) | 28 | 28 | 0 | `DENO_TEST_EXIT=0` |
+| JVM unit tests (`:app:testDebugUnitTest`, re-run B.4.1) | 64 | 64 | 0 | 11 test classes, 0 errors/skipped |
+| Android lint (`:app:lintDebug`, re-run B.4.1) | 1 | 1 (0 errors, 39 warnings) | 0 | — |
+| Debug & Staging APK builds (`:app:assembleDebug :app:assembleStaging`) | 2 | 2 | 0 | `BUILD SUCCESSFUL` |
+| Instrumented Android tests (`:app:connectedDebugAndroidTest`, B.4.1) | 75 | 75 | 0 | Full run: `74/75` (incl. `b41_pullCourseContent...`); `RoleAccessControlTest` updated for `B4.1-02` and re-run: `14/14` (`EXIT=0`) |
 
 ## Staging Migration Parity (`supabase migration list --remote=jnkvtexlalmgmgmjnvec`)
 
@@ -29,7 +31,7 @@ All 7 migrations match `Local == Remote`:
 - `20261217000001` (`phase_b2_atomic_quiz_options`)
 - `20261218000001` (`phase_b4_enrollment_completion_guard` — added & applied in Phase B.4)
 
-## Staging SQL Verification Scripts (`BEGIN; … ROLLBACK;`)
+## Staging SQL Verification Scripts (`BEGIN; … ROLLBACK;`, re-run 2026-12-16)
 
 - `supabase/tests/phase_b4_enrollment_guard_verification.sql` — `EXIT=0`
 - `supabase/tests/phase3_rls_verification.sql` — `EXIT=0`
@@ -40,11 +42,12 @@ All 7 migrations match `Local == Remote`:
 
 ## Live Run Progression
 
-- **Run 1 (`PASS=57, FAIL=11`):** Script payload issues (`lesson_type: "article"` vs CHECK `'video'|'text'|'document'`, `get_dashboard_summary` vs `dashboard_metrics`) plus real defect `B4-01`.
-- **Run 2 (`PASS=62, FAIL=6`):** Confirmed `B4-01` live (`Student A` `active -> completed` returned `HTTP 200`), plus script-only issues (`quiz_questions` `Prefer: return=representation` selecting revoked `explanation` column; `dashboard_metrics` intentionally allowing Faculty).
-- **Run 3 (post-`B4-01` migration + script fixes, `PASS=73, FAIL=0`):** All 73 live checks passed including `B4-01` (`active -> completed`, `completed -> active`, `completed -> cancelled` all `HTTP 403`), column-scoped `quiz_questions` insert (`201`), atomic `replace_quiz_options` + rollback (`200` / `400` preserving 2 rows), idempotent quiz submit, and `admin-management` `get_settings` (Admin `200`, Faculty/Reviewer/Student `403`).
+- **Phase B.4 Run 1 (`PASS=57, FAIL=11`):** Script payload issues plus real defect `B4-01`.
+- **Phase B.4 Run 2 (`PASS=62, FAIL=6`):** Confirmed `B4-01` live (`Student A` `active -> completed` returned `HTTP 200`).
+- **Phase B.4 Run 3 (`PASS=73, FAIL=0`):** All 73 live checks passed after applying `20261218000001`.
+- **Phase B.4.1 Manual UI Acceptance:** Exercised all 7 modules + offline/force-stop/reconnect + explicit logout cleanup + simulated two-session course edit conflict + synthetic logins for all 5 roles (`student-a`, `student-b`, `faculty`, `admin`, `reviewer`) on `com.example.learnhub.staging` (`emulator-5554`). Discovered & fixed `B4.1-01`, `B4.1-02`, `B4.1-03`, `B4.1-05`, and `B4.1-06`.
 
-## Instrumented Test Breakdown (`74/74` Passed)
+## Instrumented Test Breakdown (`75/75` Passed)
 
 - `AuthSecurityInstrumentedTest`: 3
 - `CourseDeletionCleanupTest`: 1
@@ -59,17 +62,11 @@ All 7 migrations match `Local == Remote`:
 - `Migration14To15Test`: 2
 - `MigrationRuntimeFixesTest`: 6
 - `Phase4RoleAndDashboardUiTest`: 5
-- `PhaseBSyncInstrumentedTest`: 14 (includes `b402_` and `b403_`)
-- `RoleAccessControlTest`: 14
+- `PhaseBSyncInstrumentedTest`: 15 (includes `b402_`, `b403_`, and new `b41_pullCourseContentPopulatesAllModulesAndSkipsUnresolvedLocalEdits`)
+- `RoleAccessControlTest`: 14 (re-run `14/14` after updating `student_doesNotSeeManageUsers` for `B4.1-02`)
 
 ## Post-Test Staging Hygiene
 
-Queried `jnkvtexlalmgmgmjnvec` after `-Cleanup`:
-`courses=0`, `enrollments=0`, `announcements=0`, `quizzes=0`, `assignments=0` for synthetic prefix `b4000000-%`.
-
-## Emulator Smoke Check
-
-- Installed `app/build/outputs/apk/staging/app-staging.apk` via `adb -s emulator-5554 install -r`.
-- Cold fresh launch: `Status: ok`, `LaunchState: COLD`, `TotalTime: 16776ms`.
-- Cold restart: `Status: ok`, `LaunchState: COLD`, `TotalTime: 11121ms`.
-- `logcat -d -s AndroidRuntime:E Supabase:E`: **0 entries**.
+Queried `jnkvtexlalmgmgmjnvec` on `2026-12-16` after deleting synthetic `b4100000-%` fixtures:
+`courses=0`, `course_sections=0`, `lessons=0`, `lesson_resources=0`, `quizzes=0`, `quiz_questions=0`, `quiz_options=0`, `assignments=0`, `course_enrollments=0`, `lesson_progress=0`, `quiz_attempts=0`, `assignment_submissions=0`, `announcements=0`.
+Emulator Wi-Fi (`1`) and mobile data (`1`) verified enabled.

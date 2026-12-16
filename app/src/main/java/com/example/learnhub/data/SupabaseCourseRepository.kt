@@ -633,7 +633,9 @@ class SupabaseCourseRepository(
                 pagesFetched = pagesFetched,
                 syncedCoursesCount = syncedCoursesCount,
                 isComplete = false,
-                errorMessage = e.message ?: "Unable to sync courses from cloud."
+                errorMessage = com.example.learnhub.sync.SyncPayloadSanitizer.sanitizeErrorMessage(
+                    e.message ?: "Unable to sync courses from cloud."
+                )
             )
         }
     }

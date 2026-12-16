@@ -47,6 +47,15 @@ class PhaseBSyncPoliciesAndQueueTest {
         val truncated = SyncPayloadSanitizer.sanitizeErrorMessage(longMsg, maxLen = 50)
         assertEquals(51, truncated.length)
         assertTrue(truncated.endsWith("…"))
+
+        val postgrestMsg = "42501 permission denied for table courses\n" +
+            "URL: https://example.supabase.co/rest/v1/courses?select=*\n" +
+            "Headers: [Authorization=[Bearer sb_publishable_secret123]]"
+        val cleanedPg = SyncPayloadSanitizer.sanitizeErrorMessage(postgrestMsg, maxLen = 240)
+        assertTrue(cleanedPg.contains("42501 permission denied for table courses"))
+        assertFalse(cleanedPg.contains("example.supabase.co"))
+        assertFalse(cleanedPg.contains("Authorization"))
+        assertFalse(cleanedPg.contains("sb_publishable_secret123"))
     }
 
     @Test

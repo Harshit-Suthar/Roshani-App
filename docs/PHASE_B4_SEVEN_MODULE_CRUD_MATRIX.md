@@ -1,6 +1,10 @@
 # Phase B.4 — Seven-Module Live CRUD Matrix
 
-**Target:** `jnkvtexlalmgmgmjnvec` (`learnhub-staging`) using real user JWTs and the staging publishable key (never committed). All fixture rows (`b4000000-...`) were cleaned up after execution.
+**Target:** `jnkvtexlalmgmgmjnvec` (`learnhub-staging`) using real synthetic user JWTs and the staging publishable key (never committed).  
+**Client APK (Phase B.4.1):** `com.example.learnhub.staging` (`app-staging.apk`, `21,691,283` bytes) on `emulator-5554` (Android 17 / API 37).  
+**Hygiene:** All `b4000000-...` and `b4100000-...` fixture rows were cleaned up; post-cleanup query verified **`0` rows** across all 13 staging tables.
+
+## Part 1 — Live Staging API / PostgREST / RPC Matrix (Phase B.4, `73/73` PASS)
 
 | Module | Live Operation Tested | Actor | Result | Status |
 |---|---|---|---|---|
@@ -42,6 +46,17 @@
 | Mod-G | Visibility scoping (enrolled A vs unenrolled B) | Student A / B | `stuA=2`, `stuB=1` | PASS |
 | Mod-G | Student / Reviewer attempt announcement create | Student A / Reviewer | `403 / 403` | PASS |
 
-## Note on Interactive UI Matrix
+## Part 2 — Manual Android Compose UI Acceptance (Phase B.4.1, `emulator-5554` → Staging)
 
-Live backend CRUD operations above ran directly against staging (`jnkvtexlalmgmgmjnvec`) via HTTP/PostgREST/RPC/Edge Functions using the exact column lists and least-privilege constraints of the Android repositories. Full manual tap-through of every Compose screen on `emulator-5554` was not performed; see `PHASE_B4_FINAL_REPORT.md` Section M.
+Every module below was manually tapped on `com.example.learnhub.staging` and cross-checked across Compose UI, Room SQLite (exported via `base64` + `python sqlite3`), and staging Supabase (`supabase db query --remote=jnkvtexlalmgmgmjnvec --yes`).
+
+| Module | Live Manual UI Flow | UI / Room / Staging Evidence | Status |
+|---|---|---|---|
+| **Mod-A: Courses** | Launch Courses catalogue, tap `Sync Cloud Courses` (`B4.1-01` fix) | Zero raw `42501`/URL/header error banner; `B4.1 Live UI Course` displays `Enrolled` badge | **PASS** (Manual UI) |
+| **Mod-B: Curriculum** | Tap `START LEARNING` → open lesson (`B4.1-03` fix) | Renders real cloud `MODULE 1: SETUP` → `Lesson 1: Architecture` (`10 min`) and `EnhancedLessonViewerScreen` (`Overview`, `Learning Resources`: `Architecture Reference`, `LINK`). No legacy fallback | **PASS** (Manual UI) |
+| **Mod-C: Enrollments** | Student A taps `ENROLL NOW` | `My Learning`: `1 Enrolled`, `1 Active`; Staging `course_enrollments` = `active`; `sync_operations` = `SYNCED` | **PASS** (Manual UI) |
+| **Mod-D: Lesson Progress** | Tap `Mark Lesson Complete` | UI shows `Completed ✓ (Tap to undo)` and `100% Completed`; Room `lesson_progress` = `(b4100000-...0021, 1, 'SYNCED')`; Staging `public.lesson_progress` = `true \| 2026-12-15 11:09:32.367+00` | **PASS** (Manual UI) |
+| **Mod-E: Quizzes** | Open quiz → answer → tap `Submit Quiz` (`B4.1-06` fix) | Room `quiz_options.isCorrect` verified `null` (student-safe). Online submit immediately displayed `Quiz Passed! 🎉`, `Score: 1/1 pts (100%)`, `Correct: 1 • Incorrect: 0 • Unanswered: 0`, `Remaining attempts: 4`. Prior queued attempts also synced via RPC (`f2e964de-...`, `6c3f3ea6-...`, `100%`, `passed=true`) | **PASS** (Manual UI) |
+| **Mod-F: Assignments** | Tap `Assignments` button (`B4.1-05` fix) → submit `B4.1_UI_sync_summary_verified` (`B4-02`) | UI button reads `Assignments` (not `Quiz History`); UI shows `Assignment submitted.`, `Your status: SUBMITTED`, `Resubmit`. Staging DB `4c62756e-...`; Room replaced provisional `4bee83ce-...` with `4c62756e-...` (`SYNCED`, **0 local duplicates**) | **PASS** (Manual UI; UX note `B4.1-07` on cold reopen showing `Submit`) |
+| **Mod-G: Announcements** | Open `Notifications` & check Dashboard button RBAC (`B4.1-02` fix) | Displays `B4.1 Course Update` and `B4.1 Org Welcome` (`SYNCED` in Room). `Create Announcement` hidden for Student A & Student B; visible for Faculty, Reviewer (`Faculty` badge), and Admin | **PASS** (Manual UI) |
+| **Admin / Faculty Workspaces** | Sign in as `faculty`, `admin`, `reviewer` | `Faculty Workspace` shows `Assigned Courses: 1`, `Enrolled Students: 1`, `B4.1 Live UI Course` (`PRIMARY`); `Admin` shows `Manage Users`, `Manage Courses`, `Legacy Reconciliation`, `Admin Console`; `reviewer` shows `Faculty Workspace` without `Manage Users` | **PASS** (Manual UI) |

@@ -36,7 +36,9 @@ object BackoffCalculator {
 object SyncPayloadSanitizer {
     private val SENSITIVE_PATTERNS = listOf(
         Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]+"),
-        Regex("(?i)(access_token|refresh_token|password|api[_-]?key|service_role|authorization|cookie|otp)([\"'\\s:=]+)[^\\s\"',}]+")
+        Regex("(?i)(access_token|refresh_token|password|api[_-]?key|service_role|authorization|cookie|otp)([\"'\\s:=]+)[^\\s\"',}]+"),
+        Regex("(?im)^\\s*(url|headers)\\s*:.*$"),
+        Regex("(?i)https?://[^\\s\"',)\\]]+")
     )
 
     fun sanitizeErrorMessage(raw: String?, maxLen: Int = 240): String {
@@ -44,13 +46,16 @@ object SyncPayloadSanitizer {
         var cleaned = initial
         for (pattern in SENSITIVE_PATTERNS) {
             cleaned = pattern.replace(cleaned) { match ->
-                if (match.groupValues.size >= 3) {
-                    "${match.groupValues[1]}${match.groupValues[2]}[REDACTED]"
-                } else {
-                    "${match.groupValues[1]}[REDACTED]"
+                when {
+                    match.value.trimStart().startsWith("url", ignoreCase = true) && match.groupValues.size >= 2 -> ""
+                    match.value.trimStart().startsWith("headers", ignoreCase = true) && match.groupValues.size >= 2 -> ""
+                    match.groupValues.size >= 3 -> "${match.groupValues[1]}${match.groupValues[2]}[REDACTED]"
+                    match.groupValues.size == 2 -> "${match.groupValues[1]}[REDACTED]"
+                    else -> "[REDACTED_URL]"
                 }
             }
         }
+        cleaned = cleaned.lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ").ifEmpty { "Sync error" }
         return if (cleaned.length > maxLen) cleaned.take(maxLen) + "…" else cleaned
     }
 }
