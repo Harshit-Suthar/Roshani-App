@@ -25,7 +25,8 @@ fun ProfileScreen(
     isSaving: Boolean = false,
     saveSuccess: Boolean = false,
     saveError: String? = null,
-    onClearStatus: () -> Unit = {}
+    onClearStatus: () -> Unit = {},
+    onLogout: (() -> Unit)? = null
 ) {
     var name by remember(user?.id) {
         mutableStateOf(user?.name ?: "")
@@ -245,6 +246,28 @@ fun ProfileScreen(
             ) {
                 Text(
                     text = if (isSaving) "SAVING..." else "SAVE CHANGES",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        if (onLogout != null) {
+            Spacer(modifier = Modifier.height(14.dp))
+
+            OutlinedButton(
+                onClick = onLogout,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, DangerRed.copy(alpha = 0.55f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = PureWhite,
+                    contentColor = DangerRed
+                )
+            ) {
+                Text(
+                    text = "Logout",
                     fontWeight = FontWeight.Bold
                 )
             }

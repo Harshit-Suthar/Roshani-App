@@ -1282,13 +1282,23 @@ class SyncEngine(
             return@withContext CloudPullResult(isComplete = false, errorMessage = "Session mismatch; pull skipped.")
         }
         try {
-            // 1. Courses (skip IDs with unresolved local edits)
+            // 1. Courses (skip IDs with unresolved local edits; paginate if >200 courses)
             val unresolvedCourseIds = syncDao.getUnresolvedEntityIds(activeUserId, SyncEntityType.COURSE).toSet()
-            val remoteCourses = courseRemote.fetchRange(0, 199)
-                .filter { it.id.isNotBlank() && it.id !in unresolvedCourseIds }
-                .map { it.toCourseEntity() }
-            val coursesSynced = if (remoteCourses.isNotEmpty()) {
-                database.courseDao().upsertCloudCourses(remoteCourses)
+            val collectedCourses = LinkedHashMap<String, CourseEntity>()
+            var offset = 0L
+            while (true) {
+                val page = courseRemote.fetchRange(offset, offset + 199L)
+                for (remoteCourse in page) {
+                    val trimmedId = remoteCourse.id.trim()
+                    if (trimmedId.isNotBlank() && trimmedId !in unresolvedCourseIds) {
+                        collectedCourses.putIfAbsent(trimmedId, remoteCourse.toCourseEntity())
+                    }
+                }
+                if (page.size < 200) break
+                offset += 200L
+            }
+            val coursesSynced = if (collectedCourses.isNotEmpty()) {
+                database.courseDao().upsertCloudCourses(collectedCourses.values.toList())
             } else 0
 
             // 2. Enrollments (server authoritative for approval/rejection)

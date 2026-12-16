@@ -572,18 +572,38 @@ class SupabaseCourseCrudTest {
         )
         assertTrue((dupUuidCreate as CourseOperationResult.Failure).error is CourseOperationError.DuplicateCourse)
 
-        // Duplicate title when updating course 2 to match course 1's title
+        // Duplicate title when updating course 2 to match course 1's title within the same category
         val dupTitleUpdate = repo.updateCourse(
             courseId = courseUuid2,
             title = "ANDROID DEVELOPMENT",
             instructor = "Prof B",
             description = "Learn Kotlin",
             duration = "4 Weeks",
-            category = "Programming",
+            category = "Mobile",
             courseDao = dao
         )
         assertTrue((dupTitleUpdate as CourseOperationResult.Failure).error is CourseOperationError.DuplicateCourse)
         assertEquals("Kotlin Basics", remote.courses[courseUuid2]!!.title)
+
+        // Same title across distinct categories (e.g., Autodesk Infraworks in PDM vs AEC) is allowed
+        val crossCat1 = repo.createCourse(
+            title = "Autodesk Infraworks",
+            instructor = "Roshani Technologies",
+            description = "PDM InfraWorks description",
+            duration = "8 Weeks",
+            category = "PDM",
+            courseDao = dao
+        )
+        val crossCat2 = repo.createCourse(
+            title = "Autodesk Infraworks",
+            instructor = "Roshani Technologies",
+            description = "AEC InfraWorks description",
+            duration = "8 Weeks",
+            category = "AEC",
+            courseDao = dao
+        )
+        assertTrue(crossCat1 is CourseOperationResult.Success)
+        assertTrue(crossCat2 is CourseOperationResult.Success)
     }
 
     @Test

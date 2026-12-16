@@ -14,6 +14,8 @@ import androidx.compose.ui.test.performClick
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.example.learnhub.data.CourseCatalogue
+import com.example.learnhub.data.CourseCatalogueCategory
 import com.example.learnhub.data.CourseEntity
 import com.example.learnhub.data.EnrollmentEntity
 import com.example.learnhub.data.LearnHubDatabase
@@ -183,31 +185,52 @@ class MigrationRuntimeFixesTest {
     }
 
     @Test
-    fun seedSampleDataIfNeeded_seedsCoursesBeforeAnnouncements_andLinksAndroidCourseId() = runBlocking {
+    fun seedSampleDataIfNeeded_seedsCatalogueCoursesAndPreservesPreexistingCourseLinks() = runBlocking {
         val prefsName = "test_seeding_${UUID.randomUUID()}"
         try {
             val courseDao = database.courseDao()
             val announcementDao = database.announcementDao()
 
-            seedSampleDataIfNeeded(
+            // Pre-existing legacy course should be preserved untouched while seeding all 65 catalogue courses
+            val legacyAndroidId = "legacy-android-uuid-001"
+            courseDao.insertCourse(
+                CourseEntity(
+                    id = legacyAndroidId,
+                    title = "Android Development",
+                    instructor = "John Smith",
+                    description = "Existing legacy course",
+                    duration = "8 Weeks",
+                    category = "Mobile"
+                )
+            )
+
+            val report = seedSampleDataIfNeeded(
                 context = context,
                 courseDao = courseDao,
                 announcementDao = announcementDao,
                 preferencesName = prefsName
             )
 
+            assertEquals(CourseCatalogue.allCourses.size, report.insertedCount)
+            assertEquals(0, report.conflicts.size)
+
             val courses = courseDao.getAllCourses().first()
-            assertEquals(5, courses.size)
+            assertEquals(66, courses.size)
+            assertEquals(30, courses.count { CourseCatalogueCategory.PDM.matches(it.category) })
+            assertEquals(30, courses.count { CourseCatalogueCategory.AEC.matches(it.category) })
+            assertEquals(5, courses.count { CourseCatalogueCategory.PRO.matches(it.category) })
+
             val androidCourse = courseDao.getCourseByTitleOnce("Android Development")
             assertNotNull(androidCourse)
+            assertEquals(legacyAndroidId, androidCourse!!.id)
 
             val announcements = announcementDao.getAllAnnouncements().first()
             assertEquals(3, announcements.size)
 
             val byTitle = announcements.associateBy { it.title }
             assertNull(byTitle["Welcome to Roshani Technologies"]?.courseId)
-            assertEquals(androidCourse!!.id, byTitle["New Android Lesson Available"]?.courseId)
-            assertEquals(androidCourse.id, byTitle["Quiz Reminder"]?.courseId)
+            assertEquals(legacyAndroidId, byTitle["New Android Lesson Available"]?.courseId)
+            assertEquals(legacyAndroidId, byTitle["Quiz Reminder"]?.courseId)
         } finally {
             context.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit().clear().commit()
         }
@@ -541,7 +564,7 @@ class MigrationRuntimeFixesTest {
 
         // While Room is seeding and has no active courses, show loading and never fallback sampleCourses
         composeRule.onNodeWithText("Loading courses...").assertIsDisplayed()
-        composeRule.onAllNodesWithText("Android Development").assertCountEquals(0)
+        composeRule.onAllNodesWithText("Advanced Engineering Drawing Technology").assertCountEquals(0)
         composeRule.onAllNodesWithContentDescription("Enrolled").assertCountEquals(0)
 
         // When Room has 0 active courses after initialization (e.g., all archived), show empty state
@@ -549,12 +572,12 @@ class MigrationRuntimeFixesTest {
             isLoadingState = false
         }
         composeRule.onNodeWithText("No courses found.").assertIsDisplayed()
-        composeRule.onAllNodesWithText("Android Development").assertCountEquals(0)
+        composeRule.onAllNodesWithText("Advanced Engineering Drawing Technology").assertCountEquals(0)
 
-        // Seed Room courses, enroll in the real Android Development UUID, and verify catalogue renders real UUIDs
+        // Seed Room catalogue courses, enroll in the real alphabetically-first PDM UUID, and verify catalogue renders real UUIDs
         val prefsName = "test_catalogue_empty_${UUID.randomUUID()}"
         val seededCourses: List<Course>
-        val androidUuid: String
+        val firstPdmUuid: String
         try {
             runBlocking {
                 val courseDao = database.courseDao()
@@ -569,14 +592,14 @@ class MigrationRuntimeFixesTest {
                 )
 
                 val roomCourses = courseDao.getAllCourses().first()
-                assertEquals(5, roomCourses.size)
+                assertEquals(65, roomCourses.size)
                 assertTrue(roomCourses.all { it.id.isNotBlank() })
 
-                androidUuid = roomCourses.first { it.title == "Android Development" }.id
+                firstPdmUuid = roomCourses.first { it.title == "Advanced Engineering Drawing Technology" }.id
                 enrollmentDao.insertEnrollment(
                     EnrollmentEntity(
                         userEmail = "student@learnhub.com",
-                        courseId = androidUuid
+                        courseId = firstPdmUuid
                     )
                 )
 
@@ -597,12 +620,12 @@ class MigrationRuntimeFixesTest {
 
         composeRule.runOnIdle {
             coursesState = seededCourses
-            enrolledIdsState = setOf(androidUuid)
+            enrolledIdsState = setOf(firstPdmUuid)
         }
 
-        composeRule.onNodeWithText("Android Development").assertIsDisplayed()
+        composeRule.onNodeWithText("Advanced Engineering Drawing Technology").assertIsDisplayed()
         composeRule.onAllNodesWithContentDescription("Enrolled").assertCountEquals(1)
-        composeRule.onNodeWithText("8 Weeks • John Smith").performClick()
-        assertEquals(androidUuid, clickedCourse?.id)
+        composeRule.onNodeWithText("Advanced Engineering Drawing Technology").performClick()
+        assertEquals(firstPdmUuid, clickedCourse?.id)
     }
 }

@@ -756,11 +756,11 @@ class SupabaseCourseRepository(
             }
 
             val conflictingTitle = remoteDataSource.findCoursesByTitle(validatedInput.title)
-                .firstOrNull()
+                .firstOrNull { isSameCourseCategory(it.category, validatedInput.category) }
             if (conflictingTitle != null) {
                 return CourseOperationResult.Failure(
                     CourseOperationError.DuplicateCourse(
-                        message = "A course titled '${validatedInput.title}' already exists.",
+                        message = "A course titled '${validatedInput.title}' already exists in category '${validatedInput.category}'.",
                         conflictingCourseId = conflictingTitle.id
                     )
                 )
@@ -833,11 +833,14 @@ class SupabaseCourseRepository(
                 )
 
             val titleConflict = remoteDataSource.findCoursesByTitle(validatedInput.title)
-                .firstOrNull { !it.id.trim().equals(normalizedId, ignoreCase = true) }
+                .firstOrNull {
+                    !it.id.trim().equals(normalizedId, ignoreCase = true) &&
+                        isSameCourseCategory(it.category, validatedInput.category)
+                }
             if (titleConflict != null) {
                 return CourseOperationResult.Failure(
                     CourseOperationError.DuplicateCourse(
-                        message = "Another course titled '${validatedInput.title}' already exists.",
+                        message = "Another course titled '${validatedInput.title}' already exists in category '${validatedInput.category}'.",
                         conflictingCourseId = titleConflict.id
                     )
                 )
@@ -1121,6 +1124,15 @@ class SupabaseCourseRepository(
         enrollmentType = enrollmentType?.takeIf { it.isNotBlank() } ?: "open",
         updatedAt = com.example.learnhub.sync.ConflictResolver.parseIsoToEpochMs(updatedAt)
     )
+
+    private fun canonicalCategoryKey(rawCategory: String): String {
+        return CourseCatalogueCategory.fromRawCategory(rawCategory)?.id?.lowercase()
+            ?: rawCategory.trim().lowercase()
+    }
+
+    private fun isSameCourseCategory(first: String, second: String): Boolean {
+        return canonicalCategoryKey(first) == canonicalCategoryKey(second)
+    }
 
     companion object {
         const val DEFAULT_PAGE_SIZE = 20

@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="navy_abyss">#FF021024</color>
-    <color name="royal_navy">#FF052659</color>
-    <color name="steel_blue">#FF5483B3</color>
-    <color name="mist_blue">#FF7DA0CA</color>
-    <color name="ice_sky">#FFC1E8FF</color>
+    <color name="forest_deep">#FF18382B</color>
+    <color name="forest_green">#FF244C3A</color>
+    <color name="terracotta">#FFC96B50</color>
+    <color name="terracotta_soft">#FFDF9278</color>
+    <color name="warm_cream">#FFF6F0E4</color>
+    <color name="warm_ivory">#FFFFFDF7</color>
+    <color name="espresso_ink">#FF292722</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
 </resources>
