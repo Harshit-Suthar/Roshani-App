@@ -289,8 +289,8 @@ class PhaseBRepositorySyncTest {
             record(ownerUserId, ownerEmail, SyncEntityType.QUIZ_ATTEMPT, payload.localAttemptId, SyncOpType.RPC_SUBMIT_QUIZ, idempotencyKey = "quiz_attempt:${payload.clientRequestId}")
         override suspend fun enqueueAssignmentUpsert(ownerUserId: String, ownerEmail: String, assignment: AssignmentEntity, isCreate: Boolean, baseUpdatedAt: Long?) =
             record(ownerUserId, ownerEmail, SyncEntityType.ASSIGNMENT, assignment.id, if (isCreate) SyncOpType.CREATE else SyncOpType.UPDATE, baseUpdatedAt = baseUpdatedAt)
-        override suspend fun enqueueAssignmentSubmission(ownerUserId: String, ownerEmail: String, payload: AssignmentSubmissionSyncPayload) =
-            record(ownerUserId, ownerEmail, SyncEntityType.ASSIGNMENT_SUBMISSION, payload.localSubmissionId, SyncOpType.CREATE, idempotencyKey = "submission:${payload.clientRequestId}")
+        override suspend fun enqueueAssignmentSubmission(ownerUserId: String, ownerEmail: String, payload: AssignmentSubmissionSyncPayload, isCreate: Boolean) =
+            record(ownerUserId, ownerEmail, SyncEntityType.ASSIGNMENT_SUBMISSION, payload.localSubmissionId, if (isCreate) SyncOpType.CREATE else SyncOpType.UPDATE, idempotencyKey = if (isCreate) "submission:${payload.clientRequestId}" else "submission_update:${payload.localSubmissionId}")
         override suspend fun enqueueGradeSubmission(ownerUserId: String, ownerEmail: String, payload: GradeSubmissionSyncPayload) =
             record(ownerUserId, ownerEmail, SyncEntityType.ASSIGNMENT_SUBMISSION, payload.submissionId, SyncOpType.RPC_GRADE_SUBMISSION)
         override suspend fun enqueueAnnouncementUpsert(ownerUserId: String, ownerEmail: String, payload: AnnouncementSyncPayload, isCreate: Boolean, baseUpdatedAt: Long?) =
@@ -468,6 +468,10 @@ class PhaseBRepositorySyncTest {
         override fun observeAllSubmissionsForAssignment(assignmentId: String): Flow<List<AssignmentSubmissionEntity>> = flowOf(submissions.values.toList())
         override fun observeSubmissionsForUser(userEmail: String): Flow<List<AssignmentSubmissionEntity>> = flowOf(submissions.values.toList())
         override suspend fun getSubmissionByIdOnce(submissionId: String): AssignmentSubmissionEntity? = submissions[submissionId]
+        override suspend fun getLatestSubmissionForAssignmentAndUserOnce(assignmentId: String, userEmail: String): AssignmentSubmissionEntity? =
+            submissions.values
+                .filter { it.assignmentId == assignmentId && it.userEmail.equals(userEmail.trim(), ignoreCase = true) }
+                .maxWithOrNull(compareBy<AssignmentSubmissionEntity> { it.updatedAt }.thenBy { it.submittedAt })
         override suspend fun updateSyncStatus(assignmentId: String, syncStatus: String) { assignments[assignmentId]?.let { assignments[assignmentId] = it.copy(syncStatus = syncStatus) } }
         override suspend fun updateSubmissionSyncStatus(submissionId: String, userEmail: String, syncStatus: String) {
             submissions[submissionId]?.let {
