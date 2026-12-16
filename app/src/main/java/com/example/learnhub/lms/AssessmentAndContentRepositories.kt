@@ -573,6 +573,13 @@ class AssignmentRepository(
         if (submissionText.isBlank() && validUrl == null) {
             return@withContext LmsResult.Failure("Provide submission text or a valid HTTPS attachment URL.", LmsErrorCode.VALIDATION)
         }
+        val existing = assignmentDao.getLatestSubmissionForAssignmentAndUserOnce(assignmentId, cleanEmail)
+        if (existing != null && existing.status == SubmissionStatus.GRADED) {
+            return@withContext LmsResult.Failure(
+                "This submission has already been graded and cannot be resubmitted.",
+                LmsErrorCode.VALIDATION
+            )
+        }
         val now = System.currentTimeMillis()
         val status = if (assignment.dueAt != null && now > assignment.dueAt) {
             SubmissionStatus.LATE
@@ -580,19 +587,32 @@ class AssignmentRepository(
             SubmissionStatus.SUBMITTED
         }
         val queued = syncEnqueuer != null && !userId.isNullOrBlank()
-        val submission = AssignmentSubmissionEntity(
-            assignmentId = assignmentId,
-            courseId = assignment.courseId,
-            userEmail = cleanEmail,
-            userId = userId,
-            submissionText = submissionText.trim(),
-            attachmentUrl = validUrl,
-            attachmentName = attachmentName?.trim()?.takeIf { it.isNotEmpty() },
-            status = status,
-            submittedAt = now,
-            updatedAt = now,
-            syncStatus = if (queued) SyncStatus.PENDING_UPLOAD else SyncStatus.LOCAL_ONLY
-        )
+        val isCreate = existing == null || existing.syncStatus == SyncStatus.LOCAL_ONLY
+        val submission = if (existing != null) {
+            existing.copy(
+                userId = userId ?: existing.userId,
+                submissionText = submissionText.trim(),
+                attachmentUrl = validUrl,
+                attachmentName = attachmentName?.trim()?.takeIf { it.isNotEmpty() },
+                status = status,
+                updatedAt = now,
+                syncStatus = if (queued) SyncStatus.PENDING_UPLOAD else SyncStatus.LOCAL_ONLY
+            )
+        } else {
+            AssignmentSubmissionEntity(
+                assignmentId = assignmentId,
+                courseId = assignment.courseId,
+                userEmail = cleanEmail,
+                userId = userId,
+                submissionText = submissionText.trim(),
+                attachmentUrl = validUrl,
+                attachmentName = attachmentName?.trim()?.takeIf { it.isNotEmpty() },
+                status = status,
+                submittedAt = now,
+                updatedAt = now,
+                syncStatus = if (queued) SyncStatus.PENDING_UPLOAD else SyncStatus.LOCAL_ONLY
+            )
+        }
         assignmentDao.upsertSubmission(submission)
         if (queued) {
             syncEnqueuer!!.enqueueAssignmentSubmission(
@@ -607,7 +627,8 @@ class AssignmentRepository(
                     attachmentUrl = submission.attachmentUrl,
                     attachmentName = submission.attachmentName,
                     status = submission.status
-                )
+                ),
+                isCreate = isCreate
             )
         }
         LmsResult.Success(submission)

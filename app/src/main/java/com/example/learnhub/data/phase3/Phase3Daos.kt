@@ -397,6 +397,18 @@ interface AssignmentDao {
     @Query("SELECT * FROM assignment_submissions WHERE id = :submissionId LIMIT 1")
     suspend fun getSubmissionByIdOnce(submissionId: String): AssignmentSubmissionEntity?
 
+    @Query("""
+        SELECT * FROM assignment_submissions
+        WHERE assignmentId = :assignmentId
+          AND LOWER(TRIM(userEmail)) = LOWER(TRIM(:userEmail))
+        ORDER BY updatedAt DESC, submittedAt DESC
+        LIMIT 1
+    """)
+    suspend fun getLatestSubmissionForAssignmentAndUserOnce(
+        assignmentId: String,
+        userEmail: String
+    ): AssignmentSubmissionEntity?
+
     @Query("UPDATE assignments SET syncStatus = :syncStatus WHERE id = :assignmentId")
     suspend fun updateSyncStatus(assignmentId: String, syncStatus: String)
 

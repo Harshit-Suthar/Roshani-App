@@ -12,6 +12,8 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 class CloudSyncWorker(
@@ -19,17 +21,17 @@ class CloudSyncWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         SyncServiceLocator.initialize(applicationContext)
         val engine = SyncServiceLocator.syncEngine
         val sessionProvider = SyncServiceLocator.sessionProvider
 
         if (!sessionProvider.isAuthenticated()) {
-            return Result.success()
+            return@withContext Result.success()
         }
-        val activeUserId = sessionProvider.currentUserId() ?: return Result.success()
+        val activeUserId = sessionProvider.currentUserId() ?: return@withContext Result.success()
 
-        return try {
+        try {
             val pushResult = engine.processPendingOperations(expectedOwnerUserId = activeUserId)
             when {
                 pushResult.pausedForAuth || pushResult.pausedForAccountMismatch -> Result.success()

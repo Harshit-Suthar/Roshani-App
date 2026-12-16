@@ -114,7 +114,8 @@ interface LmsSyncEnqueuer {
     suspend fun enqueueAssignmentSubmission(
         ownerUserId: String,
         ownerEmail: String,
-        payload: AssignmentSubmissionSyncPayload
+        payload: AssignmentSubmissionSyncPayload,
+        isCreate: Boolean = true
     ): SyncOperationEntity
 
     suspend fun enqueueGradeSubmission(

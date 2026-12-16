@@ -57,14 +57,26 @@ fun LmsAnnouncementsScreen(
 
     val fmt = remember { SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()) }
 
-    val visible = remember(allAnnouncements, searchQuery, audienceFilter, enrolledCourseIds, managedCourseIds) {
-        allAnnouncements.filter { a ->
-            LmsAuthorization.canViewAnnouncement(actorRole, actorUserId, enrolledCourseIds, managedCourseIds, a) &&
-                (audienceFilter == null || a.targetAudience.equals(audienceFilter, ignoreCase = true)) &&
-                (searchQuery.isBlank() ||
-                    a.title.contains(searchQuery, ignoreCase = true) ||
-                    a.message.contains(searchQuery, ignoreCase = true) ||
-                    a.courseTitle.contains(searchQuery, ignoreCase = true))
+    val visible = remember(
+        allAnnouncements,
+        searchQuery,
+        audienceFilter,
+        enrolledCourseIds,
+        managedCourseIds,
+        actorRole,
+        actorUserId
+    ) {
+        if (actorUserId.isNullOrBlank()) {
+            emptyList()
+        } else {
+            allAnnouncements.filter { a ->
+                LmsAuthorization.canViewAnnouncement(actorRole, actorUserId, enrolledCourseIds, managedCourseIds, a) &&
+                    (audienceFilter == null || a.targetAudience.equals(audienceFilter, ignoreCase = true)) &&
+                    (searchQuery.isBlank() ||
+                        a.title.contains(searchQuery, ignoreCase = true) ||
+                        a.message.contains(searchQuery, ignoreCase = true) ||
+                        a.courseTitle.contains(searchQuery, ignoreCase = true))
+            }
         }
     }
 

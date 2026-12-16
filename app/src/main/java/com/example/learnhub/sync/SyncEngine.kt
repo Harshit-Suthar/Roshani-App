@@ -63,6 +63,22 @@ interface SyncScheduler {
     fun cancelAll()
 }
 
+interface AccountScopeStore {
+    fun lastActiveUserId(): String?
+    fun setLastActiveUserId(userId: String?)
+}
+
+class InMemoryAccountScopeStore : AccountScopeStore {
+    @Volatile
+    private var lastUserId: String? = null
+
+    override fun lastActiveUserId(): String? = lastUserId
+
+    override fun setLastActiveUserId(userId: String?) {
+        lastUserId = userId?.trim()?.takeIf { it.isNotEmpty() }
+    }
+}
+
 data class SyncRunResult(
     val executed: Int = 0,
     val succeeded: Int = 0,
@@ -92,7 +108,8 @@ class SyncEngine(
     private val sessionProvider: SyncSessionProvider,
     private val scheduler: SyncScheduler? = null,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
-    private val json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = true },
+    private val accountScopeStore: AccountScopeStore = InMemoryAccountScopeStore()
 ) : LmsSyncEnqueuer {
     private val mutex = Mutex()
     private val syncDao get() = database.syncOperationDao()
@@ -456,16 +473,21 @@ class SyncEngine(
     override suspend fun enqueueAssignmentSubmission(
         ownerUserId: String,
         ownerEmail: String,
-        payload: AssignmentSubmissionSyncPayload
+        payload: AssignmentSubmissionSyncPayload,
+        isCreate: Boolean
     ): SyncOperationEntity = enqueueOperation(
         ownerUserId = ownerUserId,
         ownerEmail = ownerEmail,
         entityType = SyncEntityType.ASSIGNMENT_SUBMISSION,
         entityId = payload.localSubmissionId,
-        operationType = SyncOpType.CREATE,
+        operationType = if (isCreate) SyncOpType.CREATE else SyncOpType.UPDATE,
         payloadJson = json.encodeToString(payload),
-        idempotencyKey = "submission:${payload.clientRequestId}",
-        allowCoalesce = false
+        idempotencyKey = if (isCreate) {
+            "submission:${payload.clientRequestId}"
+        } else {
+            "submission_update:${payload.localSubmissionId}:${UUID.randomUUID()}"
+        },
+        allowCoalesce = true
     )
 
     override suspend fun enqueueGradeSubmission(
@@ -516,10 +538,18 @@ class SyncEngine(
 
     /** Called after login / session restore. Re-schedules background sync strictly for active user. */
     suspend fun onUserSignedIn(userId: String) = withContext(Dispatchers.IO) {
-        if (userId.isBlank()) return@withContext
-        syncDao.recoverStuckProcessing(userId, clockMs())
+        val cleanUid = userId.trim()
+        if (cleanUid.isEmpty()) return@withContext
+        val previousUid = accountScopeStore.lastActiveUserId()?.trim()?.takeIf { it.isNotEmpty() }
+        if (previousUid != null && previousUid != cleanUid) {
+            // Switching accounts without an explicit logout must still wipe account-agnostic caches
+            // and synced announcements while preserving each user's isolated sync_operations queue.
+            clearAccountScopedCachesOnSignOut()
+        }
+        accountScopeStore.setLastActiveUserId(cleanUid)
+        syncDao.recoverStuckProcessing(cleanUid, clockMs())
         scheduler?.schedulePeriodic()
-        if (syncDao.countRunnableForOwner(userId) > 0) {
+        if (syncDao.countRunnableForOwner(cleanUid) > 0) {
             scheduler?.scheduleImmediate()
         }
     }
