@@ -1,40 +1,40 @@
 # Phase B.4 → Phase C Handoff
 
-## Current Verified Baseline (Post Phase B.4.1)
+## Current Verified Baseline (Post Phase B.4.2)
 
-- **Branch:** `phase-b4-live-integration` (base commit prior to B.4.1: `61d5676291edfe13dd028b66483df895edc24702`; NOT merged into `main`)
-- **Staging Backend:** `learnhub-staging` (`jnkvtexlalmgmgmjnvec`) — **7/7** migrations applied (`20261211000001`–`20261218000001`), **9/9** Edge Functions `ACTIVE`, **`0`** leftover synthetic `b4000000-%` or `b4100000-%` rows across all 13 verified tables.
+- **Branch:** `phase-b4-2-final-defect-remediation` (branched from verified Phase B.4.1 HEAD `74f652dcb559b4a229ce5a50ff13259e9f46f370`; NOT merged into `main`)
+- **Staging Backend:** `learnhub-staging` (`jnkvtexlalmgmgmjnvec`) — **7/7** migrations applied (`20261211000001`–`20261218000001`), **9/9** Edge Functions `ACTIVE`, **`0`** leftover synthetic `b4100000-%` or `b4200000-%` rows across all 12 checked staging tables.
 - **Production Backend:** `kwglzrrtjukqjdwzcprn` — **UNTOUCHED**.
-- **GitHub Actions CI (`database-rls-verification.yml` on `61d5676`):** Run [`49519766393`](https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49519766393) — `success` (Path A `job/152455858576`: `success`, Path B `job/152455858916`: `success`). *Re-verify on the final B.4.1 pushed commit.*
+- **GitHub Actions CI (`database-rls-verification.yml` on `61d5676`):** Run [`49519766393`](https://github.com/Harshit-Suthar/Roshani-App/actions/runs/49519766393) — `success` (Path A `job/152455858576`: `success`, Path B `job/152455858916`: `success`). Note: B.4.2 made no changes under `supabase/` or `.github/workflows/`.
 
-## Defects Fixed & Verified in Phase B.4.1
+## Defects Fixed in Phase B.4.1
 
-- **`B4.1-01` (HIGH):** Guarded pre-auth `anon` `syncCoursesToRoom` with `currentSupabaseUserId.isNotBlank()`; hardened `SyncPayloadSanitizer.sanitizeErrorMessage` to strip `URL:` / `Headers:` lines and redact URLs (`SupabaseCourseRepository.kt`, `SyncPolicies.kt`, `MainActivity.kt`).
-- **`B4.1-02` (MEDIUM):** Wrapped `Create Announcement` button in `if (AuthRoles.isStaff(normalizeUserRole(userRole)))` (`MainActivity.kt`); updated `RoleAccessControlTest#student_doesNotSeeManageUsers` expectation to `assertDoesNotExist()`.
-- **`B4.1-03` (HIGH):** Added `SyncEngine.pullCourseContent(courseId, activeUserId)` pulling sections, lessons, resources, quizzes, student-safe questions/options (`isCorrect = null`), and assignments while skipping unresolved local edits; wired on enrollment and lesson navigation (`SyncEngine.kt`, `MainActivity.kt`). Covered by `PhaseBSyncInstrumentedTest#b41_pullCourseContentPopulatesAllModulesAndSkipsUnresolvedLocalEdits`.
+- **`B4.1-01` (HIGH):** Guarded pre-auth `anon` `syncCoursesToRoom` with `currentSupabaseUserId.isNotBlank()`; hardened `SyncPayloadSanitizer.sanitizeErrorMessage` (`SupabaseCourseRepository.kt`, `SyncPolicies.kt`, `MainActivity.kt`).
+- **`B4.1-02` (MEDIUM):** Wrapped `Create Announcement` button in `if (AuthRoles.isStaff(normalizeUserRole(userRole)))` (`MainActivity.kt`); updated `RoleAccessControlTest#student_doesNotSeeManageUsers` to `assertDoesNotExist()`.
+- **`B4.1-03` (HIGH):** Added `SyncEngine.pullCourseContent(courseId, activeUserId)` (`SyncEngine.kt`, `MainActivity.kt`).
 - **`B4.1-05` (LOW):** Added `secondaryActionLabel = "Assignments"` for Phase 3 cloud courses in `LessonCatalogueScreen` (`MainActivity.kt`).
-- **`B4.1-06` (HIGH):** Passed `PostgrestLmsRemoteDataSource()` to `QuizRepository` (`MainActivity.kt`) and `preferServerGrading = true` in `QuizViewModel.submitActiveQuiz` (`LmsViewModels.kt`), restoring immediate online server-side quiz grading.
+- **`B4.1-06` (HIGH):** Passed `PostgrestLmsRemoteDataSource()` to `QuizRepository` (`MainActivity.kt`) and `preferServerGrading = true` in `QuizViewModel.submitActiveQuiz` (`LmsViewModels.kt`).
 
-## Open Minor / UX / Performance Items for Phase C
+## Defects Fixed / Hardened in Phase B.4.2
 
-| ID | Severity | Description & Recommended Fix |
-|---|---|---|
-| `B4.1-04` | LOW (UX) | System Back keyevent (`keyevent 4`) exits the app to Launcher instead of popping Compose `currentScreen` (no `BackHandler`). Add screen-stack Back handling. |
-| `B4.1-07` | MEDIUM (UX/Sync) | `AssignmentsScreen` shows `Submit` instead of `Resubmit` after reopening/cold restart, causing offline resubmit to issue a new `CREATE` row in staging DB alongside the prior submission while Room replaces locally with the latest row. Hydrate existing submission state reliably and use `UPDATE` / upsert semantics when resubmitting. |
-| `B4.1-08` | LOW (Security/UX) | When offline cold-launch `restoreSession` fails and falls back to Login without explicit `Logout`, switching directly to another user leaves the prior user's `SYNCED` announcements visible until explicit `Logout`. Call `clearAccountScopedCachesOnSignOut()` in `onUserSignedIn(newUid)` when the signed-in user ID changes. |
-| `B4.1-09` | LOW (Perf/ANR) | One transient cold-start ANR occurred on first post-install launch on a heavily loaded emulator (`No response to onStartJob for #CloudSyncWorker#`, `Displayed +23s65ms`, `Skipped 860 frames`); did not reproduce on subsequent reinstall/launch. Audit cold-start main-thread / `WorkManager` init. |
-| `B4.1-10` | MEDIUM (UX) | Optimistic-concurrency `CONFLICT` detection and snapshot preservation work live (`sync_operations.status = 'CONFLICT'`, `conflictServerJson`), but `CourseManagementScreen` does not yet display a conflict badge or expose `resolveConflictUseServer` / `resolveConflictRetryLocal` buttons to users. |
+- **`B4.1-08` (HIGH — Offline Cold-Launch Account Isolation):** Added `AccountScopeStore` (`SharedPreferencesAccountScopeStore` in `SyncServiceLocator.kt`) and updated `SyncEngine.onUserSignedIn` to clear account-agnostic server caches and `SYNCED` announcements when switching accounts without explicit logout (preserving `sync_operations` and unsynced rows). Gated `MainActivity.announcementsFlow` and `LmsAnnouncementsScreen` to fail closed on blank/unresolved user identity.
+- **`B4.1-07` (MEDIUM — Assignment Resubmission After Cold Restart):** Added `AssignmentDao.getLatestSubmissionForAssignmentAndUserOnce`, added `isCreate: Boolean = true` to `enqueueAssignmentSubmission` with coalescing for `CREATE` and `UPDATE`, blocked resubmission of `GRADED` submissions, and updated `AssignmentsScreen` to show `Resubmit` with prefilled existing values and double-tap protection.
+- **`B4.1-10` (HIGH — Course Conflict Resolution UI):** Added conflict summary banner, `"Sync Conflict"` badge, local-vs-server snapshot comparison dialog, malformed-snapshot safety, and explicit `"Use Server Version"`, `"Retry My Local Version"`, and `"Keep Unresolved"` actions in `CourseManagementScreen.kt`, wired to existing `SyncEngine.resolveConflictUseServer` / `resolveConflictRetryLocal` in `MainActivity.kt`.
+- **`B4.1-04` (LOW — System Back Navigation):** Added `resolveBackDestination(currentScreen, phase3ReturnScreen)` and `BackHandler` in `MainActivity.kt` covering all Compose routes while keeping root exit and dialog Back behavior intact.
+- **`B4.1-09` (INVESTIGATIVE — Cold-Start ANR):** Moved `CloudSyncWorker.doWork()` body onto `withContext(Dispatchers.IO)` and verified 5 repeated cold starts on `com.example.learnhub.staging` with `ANR_CRASH_HITS=0`.
 
 ## Remaining Items Before Production Rollout
 
-1. **Email OTP Staging Verification:** Configure a staging SMTP/email sandbox provider, run `auth-otp-send` → inbox → `auth-otp-verify`, and verify resend cooldown / expiration live.
-2. **Google OAuth Staging Verification:** Configure Google OAuth client ID/secret and redirect URIs in `jnkvtexlalmgmgmjnvec` (`external.google = true`) and verify full PKCE sign-in end-to-end on device.
-3. **Physical Two-Device Conflict Test:** Repeat the two-session conflict test on two physical devices once `B4.1-10` conflict resolution UI controls are wired.
-4. **Supabase Auth Hardening:** Enable leaked password protection (`auth_leaked_password_protection`) in Supabase Auth settings where supported by plan.
-5. **Production Release Gate (Separate Approved Task):** Never apply `20261218000001` (or earlier pending migrations) to `kwglzrrtjukqjdwzcprn` until backups, dry-run upgrade verification, and explicit release approval are complete.
+1. **Manual Staging UI Walkthrough (Post B.4.2 APK):** Re-verify the updated `app-staging.apk` interactively with live synthetic accounts (offline cold launch account switch, submit + restart + resubmit, course conflict resolution buttons, system Back gestures).
+2. **Single-Pass Full Instrumented Run:** Run `:app:connectedDebugAndroidTest` once end-to-end in CI/emulator so all 82 tests record in a single XML report.
+3. **Email OTP Staging Verification:** Configure a staging SMTP/email sandbox provider, run `auth-otp-send` → inbox → `auth-otp-verify`, and verify resend cooldown / expiration live.
+4. **Google OAuth Staging Verification:** Configure Google OAuth client ID/secret and redirect URIs in `jnkvtexlalmgmgmjnvec` (`external.google = true`) and verify full PKCE sign-in end-to-end on device.
+5. **Physical Two-Device Conflict Test:** Repeat the two-session conflict test on two physical devices using the new `CourseManagementScreen` conflict UI controls.
+6. **Supabase Auth Hardening:** Enable leaked password protection (`auth_leaked_password_protection`) in Supabase Auth settings where supported by plan.
+7. **Production Release Gate (Separate Approved Task):** Never apply pending migrations to `kwglzrrtjukqjdwzcprn` until backups, dry-run upgrade verification, and explicit release approval are complete.
 
 ## Engineering Notes
 
-- Consider updating `LmsAuthorization.canManageCourse` on Android if `CO_INSTRUCTOR` users need client-side edit controls (currently conservative: `isAdmin || course.instructorId == actorUserId`).
-- Keep passing `--remote=jnkvtexlalmgmgmjnvec` to `supabase` CLI commands while `supabase/.temp/project-ref` points to production (`kwglzrrtjukqjdwzcprn`), or unlink `.temp`.
-- Preserve `B4-02` (`replaceLocalSubmissionWithServer`) and `B4-03` (`clearAccountScopedCachesOnSignOut`) patterns for any new offline-created entities or non-user-scoped caches.
+- Keep passing `--remote=jnkvtexlalmgmgmjnvec --yes` to `supabase` CLI commands while `supabase/.temp/project-ref` points to production (`kwglzrrtjukqjdwzcprn`).
+- Preserve `B4-02` (`replaceLocalSubmissionWithServer`), `B4-03` (`clearAccountScopedCachesOnSignOut`), and `B4.1-08` (`AccountScopeStore`) patterns for any new offline-created entities or non-user-scoped caches.
+- In `MainActivity.kt`, keep all new routes registered inside `resolveBackDestination(...)`.
