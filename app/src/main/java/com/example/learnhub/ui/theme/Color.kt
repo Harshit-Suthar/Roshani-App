@@ -3,40 +3,54 @@ package com.example.learnhub.ui.theme
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 
-// Core Midnight-to-Ice Blue Palette
-val NavyAbyss = Color(0xFF021024)
-val RoyalNavy = Color(0xFF052659)
-val SteelBlue = Color(0xFF5483B3)
-val MistBlue = Color(0xFF7DA0CA)
-val IceSky = Color(0xFFC1E8FF)
+// Roshani Technologies Brand Palette (from roshani-vert.vercel.app)
+val ForestDeep = Color(0xFF18382B)       // --dk
+val ForestGreen = Color(0xFF244C3A)      // --te
+val ForestSoft = Color(0xFFE3ECE6)       // Soft sage surface / pill / track
+val Terracotta = Color(0xFFC96B50)       // --or
+val TerracottaDeep = Color(0xFFA84F35)   // Accessible warm terracotta for text & icons
+val TerracottaSoft = Color(0xFFDF9278)   // --hi
+val WarmCream = Color(0xFFF6F0E4)        // --bg
+val WarmSand = Color(0xFFEBE1CE)         // --bg2
+val WarmIvory = Color(0xFFFFFDF7)        // --card
+val EspressoInk = Color(0xFF292722)      // --tx
+val WarmTaupe = Color(0xFF716C62)        // --mu
+val WarmBorder = Color(0xFFDAD0BE)       // --ln
+
+// Legacy / Shared Token Aliases (mapped to Roshani Technologies palette)
+val NavyAbyss = ForestDeep
+val RoyalNavy = ForestGreen
+val SteelBlue = TerracottaDeep
+val MistBlue = TerracottaSoft
+val IceSky = ForestSoft
 
 // Derived Surface, Border & Text Tokens
-val SurfaceTint = Color(0xFFEAF5FF)
-val CardSlateLight = Color(0xFFE4EFFA)
-val CardSlate = MistBlue
-val TextPrimary = NavyAbyss
-val TextSecondary = Color(0xFF4A627D)
-val PureWhite = Color(0xFFFFFFFF)
-val AppBackground = Color(0xFFF4F8FD)
-val OutlineBorder = Color(0xFFCEE0F2)
-val SuccessGreen = Color(0xFF1F9D68)
-val DangerRed = Color(0xFFD64550)
+val SurfaceTint = Color(0xFFF2ECE0)
+val CardSlateLight = WarmSand
+val CardSlate = TerracottaSoft
+val TextPrimary = EspressoInk
+val TextSecondary = WarmTaupe
+val PureWhite = WarmIvory
+val AppBackground = WarmCream
+val OutlineBorder = WarmBorder
+val SuccessGreen = Color(0xFF236B4B)
+val DangerRed = Color(0xFFC0483B)
 
 // Semantic Aliases
-val BrandPrimary = RoyalNavy
-val BrandPrimaryDark = NavyAbyss
-val BrandSecondary = SteelBlue
-val SoftIceSurface = IceSky
+val BrandPrimary = ForestGreen
+val BrandPrimaryDark = ForestDeep
+val BrandSecondary = Terracotta
+val SoftIceSurface = ForestSoft
 
 // Gradients
 val HeroNavyGradient = Brush.linearGradient(
-    colors = listOf(NavyAbyss, RoyalNavy, SteelBlue)
+    colors = listOf(ForestDeep, ForestGreen, Color(0xFFB3583D))
 )
 
 val DeepNavyGradient = Brush.verticalGradient(
-    colors = listOf(NavyAbyss, RoyalNavy)
+    colors = listOf(ForestDeep, ForestGreen)
 )
 
 val SoftSkyGradient = Brush.verticalGradient(
-    colors = listOf(IceSky.copy(alpha = 0.45f), AppBackground)
+    colors = listOf(WarmSand, WarmCream)
 )

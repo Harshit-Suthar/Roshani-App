@@ -1,0 +1,592 @@
+package com.example.learnhub.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.UUID
+
+enum class CourseCatalogueCategory(
+    val id: String,
+    val displayName: String,
+    val description: String,
+    val expectedCount: Int
+) {
+    PDM(
+        id = "PDM",
+        displayName = "Product Design Manufacture",
+        description = "Mechanical, electrical, simulation, CAD/CAM and programming courses.",
+        expectedCount = 30
+    ),
+    AEC(
+        id = "AEC",
+        displayName = "Architecture, Engineering & Construction",
+        description = "Architecture, structural, civil, MEP, BIM, rendering and GIS courses.",
+        expectedCount = 30
+    ),
+    PRO(
+        id = "PRO",
+        displayName = "Professional Courses",
+        description = "Industry-ready innovation, design, project leadership and coding programmes.",
+        expectedCount = 5
+    );
+
+    fun matches(rawCategory: String?): Boolean {
+        val normalized = rawCategory?.trim().orEmpty()
+        if (normalized.isEmpty()) return false
+        return normalized.equals(id, ignoreCase = true) ||
+            normalized.equals(displayName, ignoreCase = true)
+    }
+
+    companion object {
+        fun fromRawCategory(rawCategory: String?): CourseCatalogueCategory? {
+            return entries.firstOrNull { it.matches(rawCategory) }
+        }
+
+        fun formatLabel(rawCategory: String?): String {
+            val matched = fromRawCategory(rawCategory)
+            return matched?.let { "${it.displayName} (${it.id})" }
+                ?: rawCategory?.trim().orEmpty()
+        }
+    }
+}
+
+data class CourseCatalogueEntry(
+    val number: Int,
+    val category: CourseCatalogueCategory,
+    val title: String,
+    val description: String
+) {
+    val id: String = deterministicCourseUuid(category, number, title)
+
+    fun toCourseEntity(
+        instructor: String = CourseCatalogue.DEFAULT_INSTRUCTOR,
+        duration: String = CourseCatalogue.DEFAULT_DURATION
+    ): CourseEntity = CourseEntity(
+        id = id,
+        title = title,
+        instructor = instructor,
+        description = description,
+        duration = duration,
+        category = category.id,
+        status = "published",
+        enrollmentType = "open",
+        syncSource = CourseCatalogue.SYNC_SOURCE_CATALOGUE
+    )
+
+    companion object {
+        fun deterministicCourseUuid(
+            category: CourseCatalogueCategory,
+            number: Int,
+            title: String
+        ): String {
+            val seed = "learnhub:catalogue:${category.id}:$number:${title.trim()}"
+            return UUID.nameUUIDFromBytes(seed.toByteArray(Charsets.UTF_8)).toString()
+        }
+    }
+}
+
+data class CatalogueConflict(
+    val entry: CourseCatalogueEntry,
+    val existingCourseId: String,
+    val reason: String
+)
+
+data class CatalogueSeedReport(
+    val insertedCount: Int,
+    val existingMatchedCount: Int,
+    val conflicts: List<CatalogueConflict>,
+    val totalCatalogueCount: Int = CourseCatalogue.allCourses.size
+)
+
+object CourseCatalogue {
+
+    const val DEFAULT_INSTRUCTOR = "Roshani Technologies"
+    const val DEFAULT_DURATION = "8 Weeks"
+    const val SYNC_SOURCE_CATALOGUE = "CATALOGUE_SEED"
+
+    val pdmCourses: List<CourseCatalogueEntry> = listOf(
+        CourseCatalogueEntry(
+            number = 1,
+            category = CourseCatalogueCategory.PDM,
+            title = "AutoCAD Mechanical",
+            description = "AutoCAD Mechanical extends standard AutoCAD with tools built for machine design and manufacturing drawings. You learn to create accurate 2D part and assembly drawings, use the standard parts and fasteners library, and add dimensions, tolerances, surface finish and weld symbols the way shop floors expect. The course also covers bills of materials, balloons, layer management and drawing templates, so your drawings are consistent, easy to edit and ready for production. It suits mechanical students, draftsmen and design engineers."
+        ),
+        CourseCatalogueEntry(
+            number = 2,
+            category = CourseCatalogueCategory.PDM,
+            title = "CATIA",
+            description = "CATIA is a high-end 3D design platform widely used in automotive, aerospace and heavy engineering. This course takes you from sketching and part modelling to assembly design, drafting and surface modelling. You learn how to build parametric models, apply constraints, manage design changes and produce production-ready drawings. Practical exercises on real mechanical components help you think like a product designer, making the course a strong step for students and engineers aiming at core design roles."
+        ),
+        CourseCatalogueEntry(
+            number = 3,
+            category = CourseCatalogueCategory.PDM,
+            title = "Inventor Professional",
+            description = "Autodesk Inventor Professional is a parametric 3D mechanical design tool used to model parts, assemblies and complete products. You learn sketching, part features, assembly constraints, sheet metal, weldments and frame design, then turn models into clear 2D drawings with a parts list. The course also introduces motion checks and basic stress analysis to test ideas before manufacturing. It is a practical choice for mechanical engineers who want to move from 2D drafting to confident 3D product design."
+        ),
+        CourseCatalogueEntry(
+            number = 4,
+            category = CourseCatalogueCategory.PDM,
+            title = "Programming with iLogic",
+            description = "iLogic is the rule-based automation tool inside Autodesk Inventor that lets you drive designs with logic instead of repeating manual work. You learn to create parameters, write simple rules, control features and components, and build forms that change a model from a few inputs. The course shows how to automate drawings, bills of materials and configurable product families. It helps designers save hours on repetitive tasks and cut mistakes in standard or variant products."
+        ),
+        CourseCatalogueEntry(
+            number = 5,
+            category = CourseCatalogueCategory.PDM,
+            title = "Solidworks, Solidedge",
+            description = "SolidWorks and Solid Edge are two of the most popular 3D CAD packages in industry, and this course builds skills that carry across both. You learn sketching, feature-based part modelling, assemblies, sheet metal and drafting, along with how to manage design changes cleanly. Exercises focus on real mechanical parts and assemblies so you understand design intent, not just button clicks. It is ideal for students and working engineers who want job-ready 3D modelling skills in a widely used tool."
+        ),
+        CourseCatalogueEntry(
+            number = 6,
+            category = CourseCatalogueCategory.PDM,
+            title = "ANSYS, Siemens NX",
+            description = "This course combines ANSYS, a leading simulation package, with Siemens NX, a powerful integrated CAD, CAM and CAE system. You learn to prepare models, apply materials, loads and constraints, mesh geometry and read stress, deformation and thermal results. Alongside this, you work with NX for advanced modelling and design workflows. The focus is on understanding how simulation guides better design decisions, which is valuable for engineers moving toward analysis and product development roles."
+        ),
+        CourseCatalogueEntry(
+            number = 7,
+            category = CourseCatalogueCategory.PDM,
+            title = "Unigraphics, Creo from PTC",
+            description = "Unigraphics (now Siemens NX) and Creo from PTC are professional-grade 3D CAD systems used by large manufacturers around the world. This course covers sketching, solid and surface modelling, assemblies, drafting and design-change control in both tools. You practise on industrial components so you learn to plan a model properly and edit it without breaking it. It is well suited to mechanical engineers and designers preparing for roles in automotive, machinery and product design companies."
+        ),
+        CourseCatalogueEntry(
+            number = 8,
+            category = CourseCatalogueCategory.PDM,
+            title = "Vuforia Studio",
+            description = "Vuforia Studio lets you build augmented reality experiences that place 3D models and instructions over the real world through a phone, tablet or headset. You learn to import CAD data, set up markers and models, add animations, buttons and step-by-step guidance, and publish a working experience. The course shows how AR is used for product demos, training and service manuals. It is a good fit for designers and engineers who want to add modern, interactive visualization to their skills."
+        ),
+        CourseCatalogueEntry(
+            number = 9,
+            category = CourseCatalogueCategory.PDM,
+            title = "MasterCAM, HSM",
+            description = "MasterCAM and HSM are CAM tools that turn 3D models into the toolpaths a CNC machine follows. You learn to set up stock and tools, choose cutting strategies for milling and turning, simulate machining and generate G-code. The course also explains speeds, feeds and fixturing so programs are safe and efficient on the shop floor. It is useful for CNC programmers, machinists and mechanical engineers who want to connect design with real manufacturing."
+        ),
+        CourseCatalogueEntry(
+            number = 10,
+            category = CourseCatalogueCategory.PDM,
+            title = "Eplan Electrical p8",
+            description = "Eplan Electrical P8 is a professional tool for designing electrical control systems and panel documentation. You learn to create projects, draw circuit diagrams with standard symbols, use macros and a device database, and generate cross-references, terminal plans and parts lists automatically. The course shows how a single, well-structured project reduces errors and saves time compared with manual drawing. It suits electrical engineers, panel designers and automation professionals who want modern, standards-based documentation skills."
+        ),
+        CourseCatalogueEntry(
+            number = 11,
+            category = CourseCatalogueCategory.PDM,
+            title = "AutoCAD Electrical",
+            description = "AutoCAD Electrical adds specialized tools to AutoCAD for designing electrical control systems quickly and accurately. You learn to draw schematics with ready-made symbols, number wires automatically, manage components and generate reports such as bills of materials and wire lists. The course also covers panel layouts and project-wide updates, so a change in one place flows everywhere. It is a practical skill for electrical students, technicians and designers working on control panels and machinery."
+        ),
+        CourseCatalogueEntry(
+            number = 12,
+            category = CourseCatalogueCategory.PDM,
+            title = "Autodesk Nastran",
+            description = "Autodesk Nastran is a finite element solver used to test how parts and structures behave under load before anything is built. You learn to prepare geometry, define materials, mesh, apply forces and supports, run linear and nonlinear studies and interpret stress and vibration results. The course emphasises checking results for sense, not just producing colourful plots. It helps design and analysis engineers validate strength, stiffness and safety early and reduce costly physical prototypes."
+        ),
+        CourseCatalogueEntry(
+            number = 13,
+            category = CourseCatalogueCategory.PDM,
+            title = "Autodesk Fusion 360",
+            description = "Autodesk Fusion 360 brings 3D design, simulation, CAM and collaboration together in one cloud-connected tool. You learn sketching, parametric modelling, assemblies, rendering and drawings, then move on to basic simulation and toolpaths for 3D printing or CNC machining. The course is hands-on, with small projects that show the full journey from idea to manufactured part. It is an excellent starting point for students, makers, start-ups and engineers who want one flexible tool for the whole workflow."
+        ),
+        CourseCatalogueEntry(
+            number = 14,
+            category = CourseCatalogueCategory.PDM,
+            title = "Autodesk Infraworks",
+            description = "Autodesk InfraWorks helps planners and engineers create and present infrastructure designs in a realistic 3D context. You learn to build a model from real-world terrain, imagery and data, then add roads, bridges, drainage and buildings and compare design options quickly. The course shows how to analyse proposals, create visual stories and share them with clients and stakeholders. It is useful for civil engineers, planners and consultants working on roads, utilities and urban projects."
+        ),
+        CourseCatalogueEntry(
+            number = 15,
+            category = CourseCatalogueCategory.PDM,
+            title = "Autodesk AutoCAD Map 3D",
+            description = "AutoCAD Map 3D brings geographic information system tools into the familiar AutoCAD environment. You learn to bring in maps and survey data from many formats, work with coordinate systems, attach and query attribute data and create thematic maps for planning. The course also covers cleaning drawings and publishing results for others to use. It suits civil engineers, surveyors, utility and town-planning professionals who need accurate spatial data inside their design workflow."
+        ),
+        CourseCatalogueEntry(
+            number = 16,
+            category = CourseCatalogueCategory.PDM,
+            title = "MATLAB from MathWorks",
+            description = "MATLAB from MathWorks is a technical computing environment used for calculation, data analysis, modelling and simulation. You learn the basics of the language, working with matrices, plotting and visualizing data, writing scripts and functions, and solving engineering problems numerically. The course also introduces simulation concepts and automating repetitive analysis. It is valuable for engineering students, researchers and professionals in mechanical, electrical, electronics and data-driven fields."
+        ),
+        CourseCatalogueEntry(
+            number = 17,
+            category = CourseCatalogueCategory.PDM,
+            title = "Advanced MS Office with AI",
+            description = "This course upgrades everyday Word, Excel and PowerPoint skills with advanced features and modern AI assistants. You learn powerful Excel formulas, pivot tables, dashboards and data cleaning, professional document and report formatting, and clean, persuasive presentation design. You also practise using AI tools to draft content, summarise information and automate routine work responsibly. It is ideal for students, office staff and professionals who want to work faster, make fewer errors and stand out at work."
+        ),
+        CourseCatalogueEntry(
+            number = 18,
+            category = CourseCatalogueCategory.PDM,
+            title = "Tally with GST",
+            description = "Tally is the most widely used accounting software in Indian businesses, and this course teaches it together with GST. You learn to create companies and ledgers, record vouchers, manage inventory, handle purchase and sales entries and prepare financial statements. You also learn how GST is set up, recorded and reported, including common returns and reports. It suits commerce students, accountants and small business owners who want practical, job-ready accounting skills."
+        ),
+        CourseCatalogueEntry(
+            number = 19,
+            category = CourseCatalogueCategory.PDM,
+            title = "Programming in C, C++, Java, Python",
+            description = "This programming course builds strong fundamentals in four of the most useful languages: C, C++, Java and Python. You learn logic building, variables, loops, functions, arrays and object-oriented thinking, and see how each language fits different jobs. Regular coding exercises and small projects help you move from reading code to writing it with confidence. It is a solid starting point for students and beginners who want a career in software, automation or engineering applications."
+        ),
+        CourseCatalogueEntry(
+            number = 20,
+            category = CourseCatalogueCategory.PDM,
+            title = "Digital Marketing",
+            description = "Digital Marketing teaches how businesses find and win customers online. You learn the basics of search engine optimization, social media marketing, content planning, email marketing and paid advertising, and how to track results with analytics. The course focuses on building a simple campaign from planning to measurement, so you understand what actually brings results. It suits students, job seekers, entrepreneurs and marketing staff who want practical skills for today's online market."
+        ),
+        CourseCatalogueEntry(
+            number = 21,
+            category = CourseCatalogueCategory.PDM,
+            title = "Reverse Engineering",
+            description = "Reverse engineering is the process of capturing an existing physical part and rebuilding it as an accurate digital model. You learn the workflow from scanning or measuring a component to cleaning point-cloud or mesh data, creating surfaces and solid models and checking accuracy against the original. The course shows how the method is used for spare parts, redesign and quality inspection. It is useful for design engineers, manufacturers and anyone working with legacy or undocumented parts."
+        ),
+        CourseCatalogueEntry(
+            number = 22,
+            category = CourseCatalogueCategory.PDM,
+            title = "Advanced Engineering Drawing Technology",
+            description = "Advanced Engineering Drawing Technology strengthens your ability to read, create and communicate technical drawings correctly. You learn orthographic and sectional views, dimensioning rules, tolerances and fits, geometric dimensioning and tolerancing basics and standard drawing practices. Practice drawings show how a clear drawing prevents manufacturing errors and costly rework. It is helpful for diploma and degree students, draftsmen and junior engineers who want a firm foundation before moving into CAD software."
+        ),
+        CourseCatalogueEntry(
+            number = 23,
+            category = CourseCatalogueCategory.PDM,
+            title = "VR using Trezi",
+            description = "Trezi lets you turn building and product designs into immersive virtual reality walkthroughs you can explore and share. You learn to bring in 3D models, set materials and lighting, move through the space and make quick design changes while viewing the result in real time. The course shows how VR helps clients understand a design before it is built and speeds up decisions. It suits architects, interior designers and engineers who want to present ideas more convincingly."
+        ),
+        CourseCatalogueEntry(
+            number = 24,
+            category = CourseCatalogueCategory.PDM,
+            title = "Autodesk Recap Pro",
+            description = "Autodesk ReCap Pro is used to process laser scans and photos of real places and objects into usable 3D data. You learn to import and register scans, clean unwanted points, measure and annotate, and prepare reality-capture data for design software. The course explains how scan data supports renovation, as-built documentation and inspection projects. It is valuable for surveyors, architects, engineers and construction professionals who work with existing buildings and sites."
+        ),
+        CourseCatalogueEntry(
+            number = 25,
+            category = CourseCatalogueCategory.PDM,
+            title = "Autodesk Raster Design",
+            description = "Autodesk Raster Design helps you work with scanned drawings, maps and aerial images directly inside AutoCAD. You learn to insert and correct raster images, clean up scans, convert raster lines into vector geometry and edit them with familiar tools. The course shows how to bring old paper drawings back to life without redrawing everything. It suits civil, mapping and architecture professionals who handle large collections of legacy drawings and scanned plans."
+        ),
+        CourseCatalogueEntry(
+            number = 26,
+            category = CourseCatalogueCategory.PDM,
+            title = "Autodesk Mudbox",
+            description = "Autodesk Mudbox is a digital sculpting and painting tool for creating detailed 3D models. You learn to sculpt with brushes, add fine surface detail, paint textures directly on the model and prepare it for use in other 3D software. The course builds an artistic feel for form while teaching a clean, practical workflow. It is a good fit for designers, animators and visualization artists who want to create organic shapes, characters and realistic surface detail."
+        ),
+        CourseCatalogueEntry(
+            number = 27,
+            category = CourseCatalogueCategory.PDM,
+            title = "Autodesk Showcase",
+            description = "Autodesk Showcase turns CAD data into polished, realistic images and interactive presentations. You learn to import models, assign materials, set lighting and environments, create camera views and animations and present designs live to clients. The course shows how good visuals help in selling a product before it exists. It suits product designers, mechanical engineers and marketing teams who want professional-looking visualization without a complex rendering workflow."
+        ),
+        CourseCatalogueEntry(
+            number = 28,
+            category = CourseCatalogueCategory.PDM,
+            title = "Microsoft Project",
+            description = "Microsoft Project is a standard tool for planning and tracking projects of any size. You learn to build a task list, set durations and dependencies, assign resources, find the critical path and track progress against a baseline. The course also covers reports and views that help you explain the plan to managers and clients. It is useful for project engineers, managers and construction or IT professionals who need to keep work on time and within budget."
+        ),
+        CourseCatalogueEntry(
+            number = 29,
+            category = CourseCatalogueCategory.PDM,
+            title = "Primavera",
+            description = "Primavera is a professional scheduling tool for large, complex projects such as construction, infrastructure and industrial plants. You learn to set up a project, build the work breakdown structure, link activities, assign resources and costs, and calculate the critical path. The course covers updating progress, comparing against baselines and producing clear schedule reports. It is well suited to planning engineers, site managers and project controllers who handle large schedules."
+        ),
+        CourseCatalogueEntry(
+            number = 30,
+            category = CourseCatalogueCategory.PDM,
+            title = "Theory of Finite Element Analysis",
+            description = "This theory course explains what happens behind the screen when simulation software analyses a design. You learn the basic ideas of finite element analysis, including meshing, element types, boundary conditions, loads, stiffness and how stress and displacement are calculated. Worked examples help you judge when results can be trusted and when they cannot. It gives engineering students and analysts the foundation they need to use any simulation package with understanding rather than guesswork."
+        )
+    )
+
+    val aecCourses: List<CourseCatalogueEntry> = listOf(
+        CourseCatalogueEntry(
+            number = 1,
+            category = CourseCatalogueCategory.AEC,
+            title = "Autodesk AutoCAD",
+            description = "Autodesk AutoCAD is the most widely used drafting tool in architecture, engineering and construction. You learn the drawing and editing commands, layers, blocks, dimensioning, text, hatching and layouts, and how to plot drawings to scale. Practical exercises show how to create floor plans, elevations and simple technical drawings neatly and quickly. It is the ideal starting point for students, draftsmen and professionals who want a reliable 2D foundation for any design career."
+        ),
+        CourseCatalogueEntry(
+            number = 2,
+            category = CourseCatalogueCategory.AEC,
+            title = "AutoLisp Programming",
+            description = "AutoLISP is the scripting language built into AutoCAD that lets you create your own commands and automate repeated work. You learn the basics of the language, working with lists and variables, selecting and editing drawing objects and writing small routines that draw, label or modify them. The course shows how a few lines of code can save hours of manual drafting. It suits experienced AutoCAD users and CAD managers who want faster, more consistent drawing production."
+        ),
+        CourseCatalogueEntry(
+            number = 3,
+            category = CourseCatalogueCategory.AEC,
+            title = "Revit Architecture/Structure/MEP",
+            description = "Revit is the leading Building Information Modelling tool, where one intelligent model produces plans, sections, schedules and 3D views. This course covers architectural modelling, structural elements and MEP systems, showing how the disciplines coordinate in a single project. You learn to create walls, floors, roofs, families, sheets and quantity schedules and manage changes across the model. It is a key skill for architects, civil and MEP engineers moving into modern BIM-based project teams."
+        ),
+        CourseCatalogueEntry(
+            number = 4,
+            category = CourseCatalogueCategory.AEC,
+            title = "Autodesk Revit Dynamo",
+            description = "Dynamo is a visual programming tool that works with Revit to automate modelling and data tasks without writing traditional code. You learn to connect nodes into simple graphs, create and modify Revit elements, read and write parameters and move data to and from Excel. The course shows how to generate repetitive geometry and check models automatically. It suits BIM users and designers who want to save time and explore design options with computational methods."
+        ),
+        CourseCatalogueEntry(
+            number = 5,
+            category = CourseCatalogueCategory.AEC,
+            title = "AutoCAD P & ID, Plant 3D",
+            description = "AutoCAD P&ID and Plant 3D are used to design process plants, piping and industrial facilities. You learn to draw intelligent piping and instrumentation diagrams, then build a connected 3D plant model with equipment, pipes, supports and structures. The course covers generating isometrics, material reports and orthographic drawings straight from the model. It is valuable for piping designers, process and mechanical engineers working in oil, gas, chemical and power industries."
+        ),
+        CourseCatalogueEntry(
+            number = 6,
+            category = CourseCatalogueCategory.AEC,
+            title = "Microstation, Staad Pro",
+            description = "MicroStation is a CAD platform popular for infrastructure projects, and STAAD Pro is a leading tool for structural analysis and design. You learn to draft and model in MicroStation, then build a structural model in STAAD, apply loads, run analysis and check member design against codes. The course shows how drawing and analysis connect in a real project. It is useful for civil and structural engineers working on buildings, bridges and industrial structures."
+        ),
+        CourseCatalogueEntry(
+            number = 7,
+            category = CourseCatalogueCategory.AEC,
+            title = "Open Road, MxRoad",
+            description = "OpenRoads and MXRoad are road and highway design tools used in transportation projects. You learn to work with survey terrain data, define horizontal and vertical alignments, create corridors with cross sections, calculate earthwork quantities and produce plan and profile drawings. The course shows how design changes update the model automatically. It suits civil engineers, highway designers and surveyors who want to take on road, rail and infrastructure design work."
+        ),
+        CourseCatalogueEntry(
+            number = 8,
+            category = CourseCatalogueCategory.AEC,
+            title = "SP3D, E3D, PDMS, PDS",
+            description = "SP3D, E3D, PDMS and PDS are major 3D plant design systems used in oil, gas, petrochemical and power projects. You learn the principles of plant layout, equipment placement, piping routing, supports and structures, and how these models produce isometrics and material take-offs. The course highlights standard industry practice and discipline coordination. It is aimed at piping, mechanical and civil engineers who want to enter or grow within plant engineering and EPC companies."
+        ),
+        CourseCatalogueEntry(
+            number = 9,
+            category = CourseCatalogueCategory.AEC,
+            title = "Lumion, Enscape, V-Ray",
+            description = "Lumion, Enscape and V-Ray are popular tools for turning 3D building models into realistic images, videos and walkthroughs. You learn to prepare a model, apply materials, set up lighting and environments, place landscaping and people, and output high-quality visuals. The course compares the speed of real-time tools with the control of detailed rendering. It is ideal for architects, interior designers and visualizers who want to present projects in an impressive way."
+        ),
+        CourseCatalogueEntry(
+            number = 10,
+            category = CourseCatalogueCategory.AEC,
+            title = "AutoCAD Civil 3D",
+            description = "AutoCAD Civil 3D is a dynamic design tool for roads, land development, grading and drainage projects. You learn to build surfaces from survey data, create alignments, profiles and corridors, design grading and pipe networks and generate plans, sections and quantities. Because the model is dynamic, design changes update across drawings automatically. It is an important skill for civil engineers, surveyors and infrastructure designers aiming at modern project workflows."
+        ),
+        CourseCatalogueEntry(
+            number = 11,
+            category = CourseCatalogueCategory.AEC,
+            title = "Trimble Tekla Structure",
+            description = "Tekla Structures is a detailed 3D modelling tool for structural steel and concrete, used to produce fabrication-ready information. You learn to create grids, columns, beams and connections, add reinforcement details, and generate shop drawings, assembly drawings and material lists. The course shows how a single accurate model reduces errors between design, fabrication and site. It suits structural engineers, steel detailers and fabrication professionals who want detailing skills with real industry demand."
+        ),
+        CourseCatalogueEntry(
+            number = 12,
+            category = CourseCatalogueCategory.AEC,
+            title = "Trimble Sketchup Pro",
+            description = "SketchUp Pro is a friendly 3D modelling tool loved by architects, interior designers and builders for quickly shaping ideas. You learn to draw and push-pull forms, work with groups and components, apply materials, set up scenes and prepare presentation drawings using its layout tool. The course focuses on speed and clarity, from first concept to a client-ready model. It is a great choice for beginners and professionals who want to communicate designs clearly and fast."
+        ),
+        CourseCatalogueEntry(
+            number = 13,
+            category = CourseCatalogueCategory.AEC,
+            title = "3DS Max, MAYA",
+            description = "3ds Max and Maya are industry-standard 3D tools for modelling, animation and visualization. You learn polygon modelling, materials and textures, lighting, cameras and rendering, and get an introduction to animation concepts. The course helps you create realistic architectural scenes, product visuals and simple animations from scratch. It suits architecture, interior design and animation students and professionals who want to build a strong visualization portfolio."
+        ),
+        CourseCatalogueEntry(
+            number = 14,
+            category = CourseCatalogueCategory.AEC,
+            title = "Enscape, Lumion 3D, V-Ray",
+            description = "This course teaches three leading visualization tools, Enscape, Lumion 3D and V-Ray, so you can choose the right one for every project. You learn to link or import models, set up materials, lighting, sky and vegetation, and create still images, animations and live walkthroughs. You also see how render settings affect quality and speed. It is a practical fit for architects, interior designers and 3D artists who want attractive client presentations."
+        ),
+        CourseCatalogueEntry(
+            number = 15,
+            category = CourseCatalogueCategory.AEC,
+            title = "TwinMotion",
+            description = "Twinmotion is a fast, easy real-time visualization tool that turns design models into lively images, videos and virtual tours. You learn to import models from popular CAD and BIM software, assign materials, place trees, people and vehicles, control weather and lighting and export high-quality results. The course shows how to keep the model synchronised as the design changes. It suits architects and designers who want impressive visuals with a short learning curve."
+        ),
+        CourseCatalogueEntry(
+            number = 16,
+            category = CourseCatalogueCategory.AEC,
+            title = "D5 Rendering",
+            description = "D5 Render is a modern real-time rendering tool known for realistic lighting and fast, easy results. You learn to bring in your model, apply physically based materials, build lighting with sun, sky and artificial sources, add vegetation and assets and render images and animations. The course explains how to get a professional look without long waiting times. It is useful for architects, interior designers and visualizers who need high-quality visuals quickly."
+        ),
+        CourseCatalogueEntry(
+            number = 17,
+            category = CourseCatalogueCategory.AEC,
+            title = "Rhinoceros, Grasshopper",
+            description = "Rhinoceros is a flexible 3D modelling tool for complex curves and surfaces, and Grasshopper adds visual, rule-based design on top of it. You learn to model precise freeform geometry, then connect components in Grasshopper to create parametric designs that update as inputs change. The course shows how this approach is used in architecture, facade design and product design. It suits designers who want to explore creative forms and generate many design options efficiently."
+        ),
+        CourseCatalogueEntry(
+            number = 18,
+            category = CourseCatalogueCategory.AEC,
+            title = "Autodesk Forma, Autodesk Insight",
+            description = "Autodesk Forma supports early-stage site and building planning, and Insight helps you understand how a design performs. You learn to create massing options, test sun, wind and daylight conditions and compare energy and environmental results before the design is fixed. The course shows how early analysis leads to smarter, more sustainable decisions. It suits architects, planners and engineers who want performance data to guide design instead of relying only on intuition."
+        ),
+        CourseCatalogueEntry(
+            number = 19,
+            category = CourseCatalogueCategory.AEC,
+            title = "Enscape Impact",
+            description = "Enscape Impact is an analysis tool that helps designers study how a building performs in terms of energy, daylight and environmental impact. You learn to prepare a model, set up analysis conditions and read the results to compare design options. The course shows how to turn the findings into clear design improvements and talking points for clients. It suits architects and sustainability-minded designers who want measurable evidence to support their design decisions."
+        ),
+        CourseCatalogueEntry(
+            number = 20,
+            category = CourseCatalogueCategory.AEC,
+            title = "Autodesk Infraworks",
+            description = "Autodesk InfraWorks lets civil and planning professionals build, analyse and present infrastructure projects in a realistic 3D setting. You learn to create a model from terrain, aerial imagery and GIS data, then add roads, bridges, drainage and utilities and test alternatives quickly. The course also covers visualization and sharing results with clients and communities. It suits civil engineers, urban planners and consultants who work on roads, utilities and city-scale projects."
+        ),
+        CourseCatalogueEntry(
+            number = 21,
+            category = CourseCatalogueCategory.AEC,
+            title = "ARCGIS from ESRI",
+            description = "ArcGIS from Esri is the world's leading geographic information system for mapping and spatial analysis. You learn to work with maps, layers and coordinate systems, manage attribute tables, perform spatial queries and analysis and design clear, professional maps. The course shows how location data supports planning, environment, utilities and infrastructure decisions. It is valuable for civil engineers, planners, geography students and researchers who work with spatial information."
+        ),
+        CourseCatalogueEntry(
+            number = 22,
+            category = CourseCatalogueCategory.AEC,
+            title = "Autodesk Navisworks Manage",
+            description = "Navisworks Manage combines models from different disciplines so teams can review, coordinate and plan a project before building it. You learn to merge files from several design tools, run clash detection, create viewpoints and markups, and link models to a schedule for 4D simulation. The course shows how early coordination avoids costly rework on site. It suits BIM coordinators, project engineers and construction professionals who manage multi-discipline projects."
+        ),
+        CourseCatalogueEntry(
+            number = 23,
+            category = CourseCatalogueCategory.AEC,
+            title = "CorelDraw",
+            description = "CorelDRAW is a vector graphics tool for logos, brochures, signage and layouts that stay sharp at any size. You learn to draw and edit shapes and curves, work with colour and text, arrange objects and prepare designs for print and screen. The course uses small projects such as visiting cards, flyers and logos to build practical skill. It is a good fit for students, printing and advertising professionals and anyone starting in graphic design."
+        ),
+        CourseCatalogueEntry(
+            number = 24,
+            category = CourseCatalogueCategory.AEC,
+            title = "Adobe Photoshop",
+            description = "Adobe Photoshop is the standard tool for editing and creating images. You learn to work with layers and selections, retouch and correct photos, use masks and blending, work with text and effects and prepare images for print and web. The course also touches on presenting design and architectural visuals more attractively. It suits designers, photographers, architecture and interior students and anyone who wants professional image-editing skills."
+        ),
+        CourseCatalogueEntry(
+            number = 25,
+            category = CourseCatalogueCategory.AEC,
+            title = "Adobe Illustrator",
+            description = "Adobe Illustrator is the leading tool for vector illustration, logos and scalable graphics. You learn to use the pen tool, shapes and paths, colour and gradients, typography and layers, and how to export clean artwork for print and digital use. Hands-on exercises cover logos, icons, posters and presentation graphics. It is an excellent choice for designers, architecture and interior students and professionals who want crisp, professional visual communication."
+        ),
+        CourseCatalogueEntry(
+            number = 26,
+            category = CourseCatalogueCategory.AEC,
+            title = "Adobe InDesign",
+            description = "Adobe InDesign is the professional tool for laying out multi-page documents such as brochures, magazines, portfolios and reports. You learn to set up pages and grids, work with text styles, images and master pages, and prepare files for print and digital publishing. The course emphasises consistent, tidy layouts that look polished. It suits architects, designers and students who want to present their work in a professional portfolio or publication."
+        ),
+        CourseCatalogueEntry(
+            number = 27,
+            category = CourseCatalogueCategory.AEC,
+            title = "Theory of Piping Design",
+            description = "This theory course explains the fundamentals behind piping design in process and industrial plants. You learn about pipe types and materials, fittings, valves, flanges, supports, layout rules, stress basics and the standards used in industry. Worked examples show how to read piping drawings and think through routing, safety and maintenance needs. It gives mechanical and civil engineers a solid foundation before learning 3D plant design software."
+        ),
+        CourseCatalogueEntry(
+            number = 28,
+            category = CourseCatalogueCategory.AEC,
+            title = "Professional Course on BIM",
+            description = "This professional course introduces Building Information Modelling as a complete way of working, not just a software tool. You learn BIM concepts and workflows, how to build and coordinate models across disciplines, manage information, schedules and quantities and collaborate with project teams. Practical exercises follow a project from concept to documentation. It is aimed at architects, engineers and construction professionals who want to work in modern, coordinated project environments."
+        ),
+        CourseCatalogueEntry(
+            number = 29,
+            category = CourseCatalogueCategory.AEC,
+            title = "Course on Interior Designing",
+            description = "This course introduces the full process of designing interior spaces, from understanding a client's needs to presenting a finished concept. You learn space planning, colour and material selection, lighting, furniture layout and detailing, and how to prepare drawings and 3D visuals for presentation. Projects help you build a portfolio that shows your ideas clearly. It suits students, architects and creative professionals who want to begin or grow a career in interior design."
+        ),
+        CourseCatalogueEntry(
+            number = 30,
+            category = CourseCatalogueCategory.AEC,
+            title = "Entrance Test - NATA | NID | UCEED",
+            description = "This preparation course supports students aiming for design and architecture entrance exams such as NATA, NID and UCEED. You practise drawing, sketching and visual composition, build spatial and logical reasoning, and strengthen general awareness and design thinking. Regular exercises and mock-style tests help you improve speed, accuracy and confidence. It suits school students and young aspirants who want structured guidance toward top design and architecture programmes."
+        )
+    )
+
+    val proCourses: List<CourseCatalogueEntry> = listOf(
+        CourseCatalogueEntry(
+            number = 1,
+            category = CourseCatalogueCategory.PRO,
+            title = "Nav-Nirman",
+            description = "Nav-Nirman is a forward-looking professional programme focused on modern product creation, innovative problem-solving and practical engineering workflows. You learn how to move from an initial concept to structured planning, digital prototyping and real-world execution. Hands-on exercises train you to evaluate feasibility, optimize resources and refine designs step by step. You also build confidence in presenting technical ideas clearly to teams and stakeholders. It suits students and aspiring professionals who want to create impactful solutions from the ground up."
+        ),
+        CourseCatalogueEntry(
+            number = 2,
+            category = CourseCatalogueCategory.PRO,
+            title = "Rachnakar",
+            description = "Rachnakar develops your creative and technical craft for designing functional, well-detailed projects across modern industry domains. You explore design thinking, visual composition, structural clarity and iterative refinement through guided studio-style tasks. The course emphasizes turning raw ideas into polished, buildable outputs using disciplined workflows and review checklists. Regular critiques help you sharpen attention to detail and communicate design intent effectively. It is ideal for learners who want to combine imagination with professional execution."
+        ),
+        CourseCatalogueEntry(
+            number = 3,
+            category = CourseCatalogueCategory.PRO,
+            title = "Prayojanarthak Nirman",
+            description = "Prayojanarthak Nirman focuses on purposeful, goal-driven development where every design and engineering decision serves a clear real-world need. You learn requirement analysis, functional planning, workflow coordination and quality verification from start to finish. Practical case studies show how to align technical specifications with usability, cost and long-term reliability. You also practice documenting work cleanly so projects are easy to scale and maintain. It suits engineers, designers and graduates aiming to deliver structured, outcome-oriented projects."
+        ),
+        CourseCatalogueEntry(
+            number = 4,
+            category = CourseCatalogueCategory.PRO,
+            title = "Lakshya Nirman",
+            description = "Lakshya Nirman prepares you for milestone-based project execution, technical leadership and career readiness in competitive industries. You learn how to break complex goals into actionable schedules, track deliverables, manage risks and collaborate effectively across teams. Applied exercises simulate real project timelines so you build speed, accountability and decision-making clarity. You also learn how to present progress reports and technical outcomes professionally. It is built for ambitious students and working professionals targeting leadership roles."
+        ),
+        CourseCatalogueEntry(
+            number = 5,
+            category = CourseCatalogueCategory.PRO,
+            title = "Code Yodha",
+            description = "Code Yodha is an intensive programming and problem-solving course designed to build strong coding fundamentals and real-world software skills. You learn structured logic, clean code practices, debugging techniques and how to break down complex problems into reliable modules. Hands-on coding challenges and mini-projects help you gain fluency in building, testing and improving applications. You also learn version control basics and collaborative development habits used by modern engineering teams. It suits beginners and aspiring developers aiming for software and automation roles."
+        )
+    )
+
+    val allCourses: List<CourseCatalogueEntry> = pdmCourses + aecCourses + proCourses
+
+    fun coursesForCategory(category: CourseCatalogueCategory): List<CourseCatalogueEntry> = when (category) {
+        CourseCatalogueCategory.PDM -> pdmCourses
+        CourseCatalogueCategory.AEC -> aecCourses
+        CourseCatalogueCategory.PRO -> proCourses
+    }
+}
+
+object CourseCatalogueSeeder {
+
+    suspend fun seedCatalogueIfNeeded(courseDao: CourseDao): CatalogueSeedReport =
+        withContext(Dispatchers.IO) {
+            val existingCourses = courseDao.getAllCoursesOnce()
+            val byId = existingCourses.associateBy { it.id.trim() }
+            val byCategoryAndTitle = existingCourses.groupBy { entity ->
+                val canonicalCat = CourseCatalogueCategory.fromRawCategory(entity.category)?.id
+                    ?: entity.category.trim().uppercase()
+                canonicalCat to entity.title.trim().lowercase()
+            }
+
+            var insertedCount = 0
+            var existingMatchedCount = 0
+            val conflicts = mutableListOf<CatalogueConflict>()
+
+            for (entry in CourseCatalogue.allCourses) {
+                val existingById = byId[entry.id]
+                if (existingById != null) {
+                    val sameCategory = entry.category.matches(existingById.category)
+                    val sameTitle = existingById.title.trim() == entry.title
+                    val sameDescription = existingById.description.trim() == entry.description
+                    if (sameCategory && sameTitle && sameDescription) {
+                        existingMatchedCount++
+                    } else {
+                        conflicts += CatalogueConflict(
+                            entry = entry,
+                            existingCourseId = existingById.id,
+                            reason = buildConflictReason(
+                                sameCategory = sameCategory,
+                                sameTitle = sameTitle,
+                                sameDescription = sameDescription
+                            )
+                        )
+                    }
+                    continue
+                }
+
+                val key = entry.category.id to entry.title.trim().lowercase()
+                val sameCourseCandidates = byCategoryAndTitle[key].orEmpty()
+                if (sameCourseCandidates.isNotEmpty()) {
+                    val existing = sameCourseCandidates.first()
+                    val sameDescription = existing.description.trim() == entry.description
+                    if (sameDescription) {
+                        existingMatchedCount++
+                    } else {
+                        conflicts += CatalogueConflict(
+                            entry = entry,
+                            existingCourseId = existing.id,
+                            reason = "Existing course with same category/title has a different UUID (${existing.id}) and modified description; preserved without overwriting."
+                        )
+                    }
+                    continue
+                }
+
+                courseDao.insertCourseIfNotExists(entry.toCourseEntity())
+                insertedCount++
+            }
+
+            CatalogueSeedReport(
+                insertedCount = insertedCount,
+                existingMatchedCount = existingMatchedCount,
+                conflicts = conflicts
+            )
+        }
+
+    private fun buildConflictReason(
+        sameCategory: Boolean,
+        sameTitle: Boolean,
+        sameDescription: Boolean
+    ): String {
+        val diffs = buildList {
+            if (!sameCategory) add("category")
+            if (!sameTitle) add("title")
+            if (!sameDescription) add("description")
+        }
+        return "Existing record differs in ${diffs.joinToString(", ")}; preserved without overwriting."
+    }
+}

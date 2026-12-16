@@ -1,6 +1,7 @@
 package com.example.learnhub
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -22,6 +23,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -30,6 +33,39 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.learnhub.ui.theme.*
+
+@Composable
+fun RoshaniBrandLogo(
+    modifier: Modifier = Modifier,
+    size: Dp = 76.dp,
+    showBadgeSurface: Boolean = true
+) {
+    if (showBadgeSurface) {
+        Surface(
+            modifier = modifier.size(size),
+            shape = CircleShape,
+            color = WarmIvory,
+            border = BorderStroke(1.5.dp, TerracottaSoft.copy(alpha = 0.65f)),
+            shadowElevation = 4.dp
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.roshani_logo),
+                contentDescription = "Roshani Technologies Logo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(size * 0.14f)
+            )
+        }
+    } else {
+        Image(
+            painter = painterResource(id = R.drawable.roshani_logo),
+            contentDescription = "Roshani Technologies Logo",
+            contentScale = ContentScale.Fit,
+            modifier = modifier.size(size)
+        )
+    }
+}
 
 @Composable
 fun GraduationCapIllustration(
@@ -102,48 +138,52 @@ fun GraduationCapIllustration(
 fun SubjectImagePlaceholder(
     modifier: Modifier = Modifier,
     backgroundColor: Color = SurfaceTint,
-    iconTint: Color = SteelBlue
+    iconTint: Color = TerracottaDeep
 ) {
     val currentTint by rememberUpdatedState(iconTint)
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(backgroundColor)
             .drawWithCache {
                 val w = 30.dp.toPx()
                 val h = w
-                val left = (size.width - w) / 2f
-                val top = (size.height - h) / 2f
-                val rectTopLeft = Offset(left + w * 0.08f, top + h * 0.16f)
-                val rectSize = Size(w * 0.84f, h * 0.68f)
-                val rectRadius = CornerRadius(w * 0.12f, w * 0.12f)
-                val rectStroke = Stroke(width = w * 0.08f)
-                val sunCenter = Offset(left + w * 0.34f, top + h * 0.38f)
-                val sunRadius = w * 0.09f
-                val mountain = Path().apply {
-                    moveTo(left + w * 0.18f, top + h * 0.74f)
-                    lineTo(left + w * 0.42f, top + h * 0.48f)
-                    lineTo(left + w * 0.56f, top + h * 0.62f)
-                    lineTo(left + w * 0.68f, top + h * 0.50f)
-                    lineTo(left + w * 0.84f, top + h * 0.74f)
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val left = cx - w / 2f
+                val top = cy - h / 2f
+
+                val outerStroke = Stroke(width = w * 0.08f, cap = StrokeCap.Round)
+                val innerStroke = Stroke(width = w * 0.065f, cap = StrokeCap.Round)
+
+                val cubeOutline = Path().apply {
+                    moveTo(cx, top + h * 0.14f)
+                    lineTo(left + w * 0.84f, top + h * 0.33f)
+                    lineTo(left + w * 0.84f, top + h * 0.69f)
+                    lineTo(cx, top + h * 0.88f)
+                    lineTo(left + w * 0.16f, top + h * 0.69f)
+                    lineTo(left + w * 0.16f, top + h * 0.33f)
                     close()
                 }
+                val ribTopLeft = Offset(left + w * 0.16f, top + h * 0.33f)
+                val ribTopRight = Offset(left + w * 0.84f, top + h * 0.33f)
+                val ribCenter = Offset(cx, top + h * 0.51f)
+                val ribBottom = Offset(cx, top + h * 0.88f)
+                val ringRadius = w * 0.44f
+
                 onDrawBehind {
                     val tint = currentTint
-                    drawRoundRect(
-                        color = tint,
-                        topLeft = rectTopLeft,
-                        size = rectSize,
-                        cornerRadius = rectRadius,
-                        style = rectStroke
-                    )
                     drawCircle(
-                        color = tint,
-                        radius = sunRadius,
-                        center = sunCenter
+                        color = tint.copy(alpha = 0.22f),
+                        radius = ringRadius,
+                        center = Offset(cx, cy),
+                        style = innerStroke
                     )
-                    drawPath(mountain, color = tint)
+                    drawPath(cubeOutline, color = tint, style = outerStroke)
+                    drawLine(tint, ribTopLeft, ribCenter, strokeWidth = w * 0.065f, cap = StrokeCap.Round)
+                    drawLine(tint, ribTopRight, ribCenter, strokeWidth = w * 0.065f, cap = StrokeCap.Round)
+                    drawLine(tint, ribCenter, ribBottom, strokeWidth = w * 0.065f, cap = StrokeCap.Round)
                 }
             }
     )
@@ -200,11 +240,11 @@ fun ScoreRingBadge(
                     .drawWithCache {
                         val ringStroke = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round)
                         val activeBrush = Brush.sweepGradient(
-                            colors = listOf(RoyalNavy, SteelBlue, MistBlue, RoyalNavy)
+                            colors = listOf(ForestGreen, TerracottaDeep, Terracotta, ForestGreen)
                         )
                         onDrawBehind {
                             drawArc(
-                                color = IceSky,
+                                color = ForestSoft,
                                 startAngle = 0f,
                                 sweepAngle = 360f,
                                 useCenter = false,
@@ -305,14 +345,14 @@ fun RolePillBadge(
     modifier: Modifier = Modifier
 ) {
     val containerColor = when (role) {
-        "Admin" -> RoyalNavy
-        "Instructor", "Faculty" -> SteelBlue
-        else -> IceSky
+        "Admin" -> ForestDeep
+        "Instructor", "Faculty" -> TerracottaDeep
+        else -> ForestSoft
     }
     val contentColor = when (role) {
-        "Admin" -> IceSky
-        "Instructor", "Faculty" -> PureWhite
-        else -> NavyAbyss
+        "Admin" -> WarmIvory
+        "Instructor", "Faculty" -> WarmIvory
+        else -> ForestDeep
     }
 
     Surface(

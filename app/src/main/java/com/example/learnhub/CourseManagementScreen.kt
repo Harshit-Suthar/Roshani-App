@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.learnhub.data.CourseCatalogueCategory
 import com.example.learnhub.data.CourseEntity
 import com.example.learnhub.data.SupabaseCourse
 import com.example.learnhub.lms.CourseStatus
@@ -485,6 +486,16 @@ fun CourseManagementScreen(
                         colors = learnHubTextFieldColors(),
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CourseCatalogueCategory.entries.forEach { cat ->
+                            FilterChip(
+                                selected = cat.matches(category),
+                                onClick = { category = cat.id },
+                                label = { Text(cat.id) }
+                            )
+                        }
+                    }
 
                     if (editingCourse != null && onUpdateCourseMetadata != null) {
                         OutlinedTextField(

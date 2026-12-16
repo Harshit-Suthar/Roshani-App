@@ -435,11 +435,18 @@ class RoleAccessControlTest {
         }
 
         composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("Profile")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNodeWithText("Profile").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
             composeRule.onAllNodesWithText("Logout")
                 .fetchSemanticsNodes().isNotEmpty()
         }
 
-        composeRule.onNodeWithText("Logout").performClick()
+        composeRule.onNodeWithText("Logout").performScrollTo().performClick()
 
         composeRule.waitUntil(timeoutMillis = 5_000) {
             composeRule.onAllNodesWithText("ROSHANI TECHNOLOGIES")

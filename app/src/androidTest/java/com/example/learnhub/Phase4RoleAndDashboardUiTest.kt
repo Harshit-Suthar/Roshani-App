@@ -266,4 +266,65 @@ class Phase4RoleAndDashboardUiTest {
         }
         composeRule.onNodeWithText("Admin Console").assertDoesNotExist()
     }
+
+    @Test
+    fun bottomNavigationRibbon_remainsVisibleAcrossAllFourSections() {
+        composeRule.setContent {
+            LearnHubTheme {
+                LearnHubApp(
+                    initialScreen = "dashboard",
+                    initialUserEmail = studentEmail,
+                    initialSupabaseUserId = studentId,
+                    requestNotificationPermission = false,
+                    databaseOverride = database,
+                    syncCloudOnLaunch = false
+                )
+            }
+        }
+
+        fun assertBottomRibbonVisible() {
+            composeRule.onNodeWithText("Home").assertIsDisplayed()
+            composeRule.onNodeWithText("Courses").assertIsDisplayed()
+            composeRule.onNodeWithText("Learning").assertIsDisplayed()
+            composeRule.onNodeWithText("Profile").assertIsDisplayed()
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("My Dashboard").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertBottomRibbonVisible()
+        composeRule.onNodeWithText("RECOMMENDED FOR YOU").assertDoesNotExist()
+        composeRule.onNodeWithText("BROWSE COURSES").assertDoesNotExist()
+        composeRule.onNodeWithText("My Profile").assertDoesNotExist()
+        composeRule.onNodeWithText("Logout").assertDoesNotExist()
+
+        // Switch to Courses tab
+        composeRule.onNodeWithText("Courses").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("Choose your subjects").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertBottomRibbonVisible()
+
+        // Switch to Learning tab
+        composeRule.onNodeWithText("Learning").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("My Learning").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertBottomRibbonVisible()
+
+        // Switch to Profile tab and verify Logout lives here
+        composeRule.onNodeWithText("Profile").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("Manage your personal information").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertBottomRibbonVisible()
+        composeRule.onNodeWithText("Logout").performScrollTo().assertIsDisplayed()
+
+        // Switch back to Home tab
+        composeRule.onNodeWithText("Home").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("My Dashboard").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertBottomRibbonVisible()
+    }
 }

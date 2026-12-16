@@ -28,6 +28,9 @@ import com.example.learnhub.auth.SupabaseGoogleOAuthGateway
 import com.example.learnhub.auth.SupabaseOtpGateway
 import com.example.learnhub.data.AnnouncementDao
 import com.example.learnhub.data.AnnouncementEntity
+import com.example.learnhub.data.CatalogueSeedReport
+import com.example.learnhub.data.CourseCatalogueCategory
+import com.example.learnhub.data.CourseCatalogueSeeder
 import com.example.learnhub.data.QuizResultEntity
 import com.example.learnhub.data.CourseDao
 import com.example.learnhub.data.CourseEntity
@@ -89,8 +92,10 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -198,44 +203,6 @@ val androidChapters = listOf(
     )
 )
 
-private val sampleCourses = listOf(
-    Course(
-        title = "Android Development",
-        instructor = "John Smith",
-        description = "Learn Android app development using Kotlin and Jetpack Compose.",
-        duration = "8 Weeks",
-        category = "Mobile Development"
-    ),
-    Course(
-        title = "Python Programming",
-        instructor = "Sarah Wilson",
-        description = "Learn Python fundamentals, programming logic and practical projects.",
-        duration = "6 Weeks",
-        category = "Programming"
-    ),
-    Course(
-        title = "Web Development",
-        instructor = "David Brown",
-        description = "Learn HTML, CSS and JavaScript to build modern websites.",
-        duration = "10 Weeks",
-        category = "Web Development"
-    ),
-    Course(
-        title = "Database Management",
-        instructor = "Michael Lee",
-        description = "Understand SQL, database design and database management.",
-        duration = "5 Weeks",
-        category = "Database"
-    ),
-    Course(
-        title = "Artificial Intelligence",
-        instructor = "Emily Davis",
-        description = "Explore artificial intelligence and its practical applications.",
-        duration = "12 Weeks",
-        category = "Artificial Intelligence"
-    )
-)
-
 
 class MainActivity : ComponentActivity() {
 
@@ -274,6 +241,47 @@ private val dashboardTabs = listOf(
 )
 
 @Composable
+fun LearnHubBottomBar(
+    selectedTab: Int,
+    onSelectTab: (Int) -> Unit
+) {
+    Column {
+        HorizontalDivider(color = OutlineBorder, thickness = 1.dp)
+        NavigationBar(
+            containerColor = PureWhite,
+            tonalElevation = 0.dp
+        ) {
+            dashboardTabs.forEachIndexed { index, title ->
+                NavigationBarItem(
+                    selected = selectedTab == index,
+                    onClick = { onSelectTab(index) },
+                    icon = {
+                        NavGlyph(
+                            index = index,
+                            selected = selectedTab == index
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = title,
+                            fontSize = 11.sp,
+                            fontWeight = if (selectedTab == index) FontWeight.Bold else FontWeight.Medium
+                        )
+                    },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = RoyalNavy,
+                        selectedTextColor = RoyalNavy,
+                        unselectedIconColor = TextSecondary,
+                        unselectedTextColor = TextSecondary,
+                        indicatorColor = IceSky
+                    )
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun DashboardScreen(
     courses: List<Course> = emptyList(),
     isLoading: Boolean = false,
@@ -296,7 +304,8 @@ fun DashboardScreen(
     summaryErrorMessage: String? = null,
     onResumeLesson: (CourseEntity, LessonEntity?) -> Unit = { _, _ -> },
     onOpenAnnouncements: () -> Unit = {},
-    onOpenAssignmentCourse: (String) -> Unit = {}
+    onOpenAssignmentCourse: (String) -> Unit = {},
+    showBottomBar: Boolean = true
 ) {
 
     var searchText by remember { mutableStateOf("") }
@@ -308,58 +317,11 @@ fun DashboardScreen(
         }
     }
 
-    Scaffold(
-        containerColor = AppBackground,
-        bottomBar = {
-            Column {
-                HorizontalDivider(color = OutlineBorder, thickness = 1.dp)
-                NavigationBar(
-                    containerColor = PureWhite,
-                    tonalElevation = 0.dp
-                ) {
-                    dashboardTabs.forEachIndexed { index, title ->
-                        NavigationBarItem(
-                            selected = selectedTab == index,
-                            onClick = {
-                                when (index) {
-                                    1 -> onBrowseCourses()
-                                    2 -> onMyLearning()
-                                    3 -> onOpenProfile()
-                                    else -> selectedTab = index
-                                }
-                            },
-                            icon = {
-                                NavGlyph(
-                                    index = index,
-                                    selected = selectedTab == index
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = title,
-                                    fontSize = 11.sp,
-                                    fontWeight = if (selectedTab == index) FontWeight.Bold else FontWeight.Medium
-                                )
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = RoyalNavy,
-                                selectedTextColor = RoyalNavy,
-                                unselectedIconColor = TextSecondary,
-                                unselectedTextColor = TextSecondary,
-                                indicatorColor = IceSky
-                            )
-                        )
-                    }
-                }
-            }
-        }
-    ) { paddingValues ->
-
+    val dashboardContent: @Composable (Modifier) -> Unit = { containerModifier ->
         Column(
-            modifier = Modifier
+            modifier = containerModifier
                 .fillMaxSize()
                 .background(AppBackground)
-                .padding(paddingValues)
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp)
         ) {
@@ -380,25 +342,32 @@ fun DashboardScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Surface(
-                            color = PureWhite.copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(50)
+                            color = WarmIvory.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, WarmIvory.copy(alpha = 0.28f))
                         ) {
-                            Text(
-                                text = "Roshani Technologies",
-                                color = IceSky,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                RoshaniBrandLogo(size = 26.dp)
+                                Text(
+                                    text = "Roshani Technologies",
+                                    color = WarmIvory,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
 
                         Surface(
-                            color = IceSky,
+                            color = ForestSoft,
                             shape = RoundedCornerShape(50)
                         ) {
                             Text(
                                 text = userRole,
-                                color = NavyAbyss,
+                                color = ForestDeep,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
@@ -412,60 +381,14 @@ fun DashboardScreen(
                         text = "My Dashboard",
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold,
-                        color = PureWhite
+                        color = WarmIvory
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "${courses.size} Subjects • Ready to learn",
                         style = MaterialTheme.typography.bodySmall,
-                        color = IceSky
+                        color = WarmCream.copy(alpha = 0.92f)
                     )
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Surface(
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            color = PureWhite,
-                            onClick = onOpenProfile
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 11.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "My Profile",
-                                    color = RoyalNavy,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-
-                        Surface(
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            color = PureWhite.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, IceSky.copy(alpha = 0.45f)),
-                            onClick = onLogout
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 11.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "Logout",
-                                    color = PureWhite,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
                 }
             }
 
@@ -761,76 +684,31 @@ fun DashboardScreen(
                 onOpenAssignmentCourse = onOpenAssignmentCourse
             )
 
-            Spacer(modifier = Modifier.height(26.dp))
-
-            // Recommended courses
-            Text(
-                text = "RECOMMENDED FOR YOU",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
-                color = TextSecondary,
-                letterSpacing = 0.8.sp
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = SurfaceTint,
-                border = BorderStroke(1.dp, IceSky)
-            ) {
-                Column(
-                    modifier = Modifier.padding(20.dp)
-                ) {
-                    Text(
-                        text = "Explore New Skills",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = NavyAbyss
-                    )
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Text(
-                        text = "Discover new courses and expand your knowledge.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary
-                    )
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    Button(
-                        onClick = onBrowseCourses,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = RoyalNavy,
-                            contentColor = PureWhite
-                        )
-                    ) {
-                        Text("BROWSE COURSES", fontWeight = FontWeight.Bold)
-                    }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    TextButton(
-                        onClick = onMyLearning,
-                        modifier = Modifier.align(Alignment.CenterHorizontally)
-                    ) {
-                        Text(
-                            text = "Go to My Learning →",
-                            color = SteelBlue,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-
             Spacer(modifier = Modifier.height(12.dp))
         }
+    }
+
+    if (showBottomBar) {
+        Scaffold(
+            containerColor = AppBackground,
+            bottomBar = {
+                LearnHubBottomBar(
+                    selectedTab = selectedTab,
+                    onSelectTab = { index ->
+                        when (index) {
+                            1 -> onBrowseCourses()
+                            2 -> onMyLearning()
+                            3 -> onOpenProfile()
+                            else -> selectedTab = index
+                        }
+                    }
+                )
+            }
+        ) { paddingValues ->
+            dashboardContent(Modifier.padding(paddingValues))
+        }
+    } else {
+        dashboardContent(Modifier.statusBarsPadding())
     }
 }
 
@@ -1463,6 +1341,71 @@ fun LearnHubApp(
         currentScreen = backDestination ?: return@BackHandler
     }
 
+    val primaryTabScreens = listOf("dashboard", "catalogue", "learning", "profile")
+    val activeBottomTabIndex = primaryTabScreens.indexOf(currentScreen)
+
+    val performLogout: () -> Unit = {
+        scope.launch {
+            try {
+                val logoutResult = authRepository.logout()
+                logoutResult.onFailure { e ->
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(
+                            context,
+                            "Cloud logout warning: ${e.message}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        context,
+                        "Cloud logout warning: ${e.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } finally {
+                // Cancel pending background sync immediately while preserving User's isolated queue in Room
+                syncEngine.onUserSignedOut()
+                // Clear account-agnostic server caches and synced announcements to prevent cross-account leakage
+                try {
+                    syncEngine.clearAccountScopedCachesOnSignOut()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    // Best-effort cache clear must never block sign-out UI transition
+                }
+                // Clear all local session and transient UI/authorization state regardless of network result
+                csrfStateManager.clearPending()
+                currentSupabaseUserId = ""
+                currentUserEmail = ""
+                selectedCourse = null
+                selectedLesson = null
+                selectedManagedCourse = null
+                selectedPhase3Lesson = null
+                phase3OrderedLessons = emptyList()
+                phase3ReturnScreen = "courseManagement"
+                dashboardSummaryError = null
+                quizResult = null
+                authStatusMessage = null
+                isAuthLoading = false
+                isProfileSaving = false
+                profileSaveSuccess = false
+                profileSaveError = null
+                reconciliationStatusMessage = null
+                cloudCourseSyncMessage = null
+                isCloudCoursesSyncing = false
+                resolvingCourseIds = emptySet()
+                conflictStatusMessage = null
+                currentScreen = "login"
+            }
+        }
+    }
+
+    val renderScreenContent: @Composable () -> Unit = {
     when (currentScreen) {
 
         "login" -> {
@@ -1705,6 +1648,7 @@ fun LearnHubApp(
             DashboardScreen(
                 courses = activeCourses,
                 isLoading = !isSampleDataReady && activeCourses.isEmpty(),
+                showBottomBar = false,
                 onBrowseCourses = {
                     currentScreen = "catalogue"
                 },
@@ -1775,67 +1719,7 @@ fun LearnHubApp(
                         currentScreen = "assignments"
                     }
                 },
-                onLogout = {
-
-                    scope.launch {
-                        try {
-                            val logoutResult = authRepository.logout()
-                            logoutResult.onFailure { e ->
-                                withContext(Dispatchers.Main) {
-                                    Toast.makeText(
-                                        context,
-                                        "Cloud logout warning: ${e.message}",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
-                            }
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (e: Exception) {
-                            withContext(Dispatchers.Main) {
-                                Toast.makeText(
-                                    context,
-                                    "Cloud logout warning: ${e.message}",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }
-                        } finally {
-                            // Cancel pending background sync immediately while preserving User's isolated queue in Room
-                            syncEngine.onUserSignedOut()
-                            // Clear account-agnostic server caches and synced announcements to prevent cross-account leakage
-                            try {
-                                syncEngine.clearAccountScopedCachesOnSignOut()
-                            } catch (ce: CancellationException) {
-                                throw ce
-                            } catch (_: Exception) {
-                                // Best-effort cache clear must never block sign-out UI transition
-                            }
-                            // Clear all local session and transient UI/authorization state regardless of network result
-                            csrfStateManager.clearPending()
-                            currentSupabaseUserId = ""
-                            currentUserEmail = ""
-                            selectedCourse = null
-                            selectedLesson = null
-                            selectedManagedCourse = null
-                            selectedPhase3Lesson = null
-                            phase3OrderedLessons = emptyList()
-                            phase3ReturnScreen = "courseManagement"
-                            dashboardSummaryError = null
-                            quizResult = null
-                            authStatusMessage = null
-                            isAuthLoading = false
-                            isProfileSaving = false
-                            profileSaveSuccess = false
-                            profileSaveError = null
-                            reconciliationStatusMessage = null
-                            cloudCourseSyncMessage = null
-                            isCloudCoursesSyncing = false
-                            resolvingCourseIds = emptySet()
-                            conflictStatusMessage = null
-                            currentScreen = "login"
-                        }
-                    }
-                }
+                onLogout = performLogout
             )
         }
 
@@ -2268,7 +2152,8 @@ fun LearnHubApp(
                     profileSaveSuccess = false
                     profileSaveError = null
                     currentScreen = "dashboard"
-                }
+                },
+                onLogout = performLogout
             )
         }
 
@@ -2857,6 +2742,36 @@ fun LearnHubApp(
             }
         }
     }
+    }
+
+    if (activeBottomTabIndex >= 0) {
+        Scaffold(
+            containerColor = AppBackground,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            bottomBar = {
+                LearnHubBottomBar(
+                    selectedTab = activeBottomTabIndex,
+                    onSelectTab = { index ->
+                        if (currentScreen == "profile" && index != 3) {
+                            profileSaveSuccess = false
+                            profileSaveError = null
+                        }
+                        currentScreen = primaryTabScreens[index]
+                    }
+                )
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                renderScreenContent()
+            }
+        }
+    } else {
+        renderScreenContent()
+    }
 }
 
 
@@ -2908,11 +2823,11 @@ fun LoginScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        // Midnight-to-Steel Hero Card
+        // Roshani Forest-to-Terracotta Hero Card
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(26.dp),
-            color = RoyalNavy
+            color = ForestGreen
         ) {
             Column(
                 modifier = Modifier
@@ -2920,25 +2835,30 @@ fun LoginScreen(
                     .padding(horizontal = 24.dp, vertical = 26.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                RoshaniBrandLogo(size = 86.dp)
+
+                Spacer(modifier = Modifier.height(14.dp))
+
                 Text(
                     text = "WELCOME TO",
                     style = MaterialTheme.typography.labelMedium,
-                    color = IceSky,
-                    letterSpacing = 1.4.sp
+                    color = TerracottaSoft,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.6.sp
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "ROSHANI TECHNOLOGIES",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
-                    color = PureWhite
+                    color = WarmIvory
                 )
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                GraduationCapIllustration(
-                    color = IceSky,
-                    accentColor = MistBlue
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Draw. Model. Build.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = WarmCream.copy(alpha = 0.9f),
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
@@ -3249,7 +3169,7 @@ fun RegisterScreen(
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(26.dp),
-            color = RoyalNavy
+            color = ForestGreen
         ) {
             Column(
                 modifier = Modifier
@@ -3257,19 +3177,15 @@ fun RegisterScreen(
                     .padding(horizontal = 24.dp, vertical = 22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                GraduationCapIllustration(
-                    modifier = Modifier.size(86.dp),
-                    color = IceSky,
-                    accentColor = MistBlue
-                )
+                RoshaniBrandLogo(size = 76.dp)
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 Text(
                     text = "Create Account",
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
-                    color = PureWhite
+                    color = WarmIvory
                 )
 
                 Spacer(modifier = Modifier.height(4.dp))
@@ -3277,7 +3193,7 @@ fun RegisterScreen(
                 Text(
                     text = "Join Roshani Technologies and start learning today",
                     style = MaterialTheme.typography.bodySmall,
-                    color = IceSky
+                    color = WarmCream.copy(alpha = 0.9f)
                 )
             }
         }
@@ -3392,19 +3308,79 @@ fun CourseCatalogueScreen(
     onCourseSelected: (Course) -> Unit,
     onBack: () -> Unit
 ) {
-    var searchText by remember {
-        mutableStateOf("")
+    var searchText by remember { mutableStateOf("") }
+    var selectedCategoryKey by remember { mutableStateOf(CourseCatalogueCategory.PDM.id) }
+    val listState = rememberLazyListState()
+
+    val pdmCourses = remember(courses) {
+        courses.filter { CourseCatalogueCategory.PDM.matches(it.category) }
+    }
+    val aecCourses = remember(courses) {
+        courses.filter { CourseCatalogueCategory.AEC.matches(it.category) }
+    }
+    val proCourses = remember(courses) {
+        courses.filter { CourseCatalogueCategory.PRO.matches(it.category) }
+    }
+    val otherCourses = remember(courses) {
+        courses.filter { CourseCatalogueCategory.fromRawCategory(it.category) == null }
     }
 
-    val filteredCourses = remember(courses, searchText) {
-        courses.filter {
-            it.title.contains(searchText, ignoreCase = true) ||
-                    it.category.contains(searchText, ignoreCase = true)
+    LaunchedEffect(pdmCourses.size, aecCourses.size, proCourses.size, otherCourses.size) {
+        if (selectedCategoryKey == CourseCatalogueCategory.PDM.id &&
+            pdmCourses.isEmpty() &&
+            aecCourses.isEmpty() &&
+            proCourses.isEmpty() &&
+            otherCourses.isNotEmpty()
+        ) {
+            selectedCategoryKey = "OTHER"
+        } else if (selectedCategoryKey == "OTHER" && otherCourses.isEmpty()) {
+            selectedCategoryKey = CourseCatalogueCategory.PDM.id
         }
     }
 
-    val courseRows = remember(filteredCourses) {
-        filteredCourses.chunked(2)
+    LaunchedEffect(selectedCategoryKey) {
+        listState.scrollToItem(0)
+    }
+
+    val tabCategories = remember(otherCourses.isNotEmpty()) {
+        buildList {
+            add(CourseCatalogueCategory.PDM.id)
+            add(CourseCatalogueCategory.AEC.id)
+            add(CourseCatalogueCategory.PRO.id)
+            if (otherCourses.isNotEmpty()) {
+                add("OTHER")
+            }
+        }
+    }
+
+    val activeCatalogueCategory = CourseCatalogueCategory.fromRawCategory(selectedCategoryKey)
+    val categoryScopedCourses = remember(
+        selectedCategoryKey,
+        pdmCourses,
+        aecCourses,
+        proCourses,
+        otherCourses
+    ) {
+        when (selectedCategoryKey) {
+            CourseCatalogueCategory.PDM.id -> pdmCourses
+            CourseCatalogueCategory.AEC.id -> aecCourses
+            CourseCatalogueCategory.PRO.id -> proCourses
+            else -> otherCourses
+        }
+    }
+
+    val filteredCourses = remember(categoryScopedCourses, searchText) {
+        val q = searchText.trim()
+        if (q.isEmpty()) {
+            categoryScopedCourses
+        } else {
+            categoryScopedCourses.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                    it.description.contains(q, ignoreCase = true) ||
+                    it.instructor.contains(q, ignoreCase = true) ||
+                    it.category.contains(q, ignoreCase = true)
+            }
+        }
     }
 
     Column(
@@ -3417,14 +3393,115 @@ fun CourseCatalogueScreen(
         LearnHubTopBar(
             title = "Choose your subjects",
             subtitle = "Explore courses and tap to view details",
-            onBack = onBack
+            onBack = onBack,
+            trailingContent = { RoshaniBrandLogo(size = 38.dp) }
         )
 
         LearnHubSearchBar(
             value = searchText,
             onValueChange = { searchText = it },
-            placeholder = "Search the subject..."
+            placeholder = "Search courses in ${activeCatalogueCategory?.id ?: "catalogue"}..."
         )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Category Tabs (PDM, AEC, PRO)
+        val selectedIndex = tabCategories.indexOf(selectedCategoryKey).coerceAtLeast(0)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = PureWhite,
+            border = BorderStroke(1.dp, OutlineBorder)
+        ) {
+            PrimaryScrollableTabRow(
+                selectedTabIndex = selectedIndex,
+                containerColor = PureWhite,
+                contentColor = RoyalNavy,
+                edgePadding = 8.dp,
+                divider = {}
+            ) {
+                tabCategories.forEach { key ->
+                    val catEnum = CourseCatalogueCategory.fromRawCategory(key)
+                    val tabTitle = catEnum?.displayName ?: "Other Courses"
+                    val tabCount = when (key) {
+                        CourseCatalogueCategory.PDM.id -> pdmCourses.size
+                        CourseCatalogueCategory.AEC.id -> aecCourses.size
+                        CourseCatalogueCategory.PRO.id -> proCourses.size
+                        else -> otherCourses.size
+                    }
+                    val isSelected = selectedCategoryKey == key
+                    Tab(
+                        selected = isSelected,
+                        onClick = { selectedCategoryKey = key },
+                        text = {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = tabTitle,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) RoyalNavy else TextSecondary,
+                                    maxLines = 1
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = if (catEnum != null) "${catEnum.id} • $tabCount" else "$tabCount",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isSelected) SteelBlue else TextSecondary
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Active Category Summary Banner
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = SurfaceTint,
+            border = BorderStroke(1.dp, OutlineBorder)
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = activeCatalogueCategory?.displayName ?: "Other Courses",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = NavyAbyss,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        color = IceSky,
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Text(
+                            text = "${filteredCourses.size} Courses",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = RoyalNavy,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                if (activeCatalogueCategory != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = activeCatalogueCategory.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+            }
+        }
 
         if (onSyncCloudCourses != null) {
             Spacer(modifier = Modifier.height(10.dp))
@@ -3460,117 +3537,138 @@ fun CourseCatalogueScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (isLoading && filteredCourses.isEmpty()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = PureWhite,
-                    border = BorderStroke(1.dp, OutlineBorder)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(20.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = PureWhite,
+                        border = BorderStroke(1.dp, OutlineBorder)
                     ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = RoyalNavy
-                        )
-                        Text(
-                            text = "Loading courses...",
-                            color = TextSecondary
-                        )
+                        Row(
+                            modifier = Modifier.padding(20.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = RoyalNavy
+                            )
+                            Text(
+                                text = "Loading courses...",
+                                color = TextSecondary
+                            )
+                        }
                     }
                 }
             } else if (filteredCourses.isEmpty()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = PureWhite,
-                    border = BorderStroke(1.dp, OutlineBorder)
-                ) {
-                    Text(
-                        text = "No courses found.",
-                        color = TextSecondary,
-                        modifier = Modifier.padding(20.dp)
-                    )
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = PureWhite,
+                        border = BorderStroke(1.dp, OutlineBorder)
+                    ) {
+                        Text(
+                            text = "No courses found.",
+                            color = TextSecondary,
+                            modifier = Modifier.padding(20.dp)
+                        )
+                    }
                 }
             } else {
-                courseRows.forEach { rowCourses ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        rowCourses.forEach { course ->
-                            val isEnrolled = course.id.isNotBlank() && course.id in enrolledCourseIds
-                            Box(modifier = Modifier.weight(1f)) {
-                                Surface(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 8.dp),
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = if (isEnrolled) SurfaceTint else PureWhite,
-                                    border = BorderStroke(
-                                        width = if (isEnrolled) 1.75.dp else 1.dp,
-                                        color = if (isEnrolled) RoyalNavy else OutlineBorder
-                                    ),
-                                    onClick = { onCourseSelected(course) }
+                items(
+                    items = filteredCourses,
+                    key = { it.id.ifBlank { "${it.category}_${it.title}_${it.instructor}" } },
+                    contentType = { "catalogue_course" }
+                ) { course ->
+                    val isEnrolled = course.id.isNotBlank() && course.id in enrolledCourseIds
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = if (isEnrolled) 8.dp else 0.dp),
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (isEnrolled) SurfaceTint else PureWhite,
+                            border = BorderStroke(
+                                width = if (isEnrolled) 1.75.dp else 1.dp,
+                                color = if (isEnrolled) RoyalNavy else OutlineBorder
+                            ),
+                            onClick = { onCourseSelected(course) }
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        SubjectImagePlaceholder(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(68.dp),
-                                            backgroundColor = if (isEnrolled) IceSky.copy(alpha = 0.65f) else CardSlateLight,
-                                            iconTint = if (isEnrolled) RoyalNavy else SteelBlue
-                                        )
+                                    SubjectImagePlaceholder(
+                                        modifier = Modifier.size(56.dp),
+                                        backgroundColor = if (isEnrolled) IceSky.copy(alpha = 0.65f) else CardSlateLight,
+                                        iconTint = if (isEnrolled) RoyalNavy else SteelBlue
+                                    )
 
-                                        Spacer(modifier = Modifier.height(10.dp))
-
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = course.title,
-                                            style = MaterialTheme.typography.titleSmall,
+                                            style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
                                             color = NavyAbyss,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
 
-                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Spacer(modifier = Modifier.height(3.dp))
 
                                         Text(
                                             text = "${course.duration} • ${course.instructor}",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = TextSecondary,
+                                            color = SteelBlue,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+
+                                    Surface(
+                                        color = IceSky.copy(alpha = 0.7f),
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Text(
+                                            text = CourseCatalogueCategory.fromRawCategory(course.category)?.id
+                                                ?: course.category,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = RoyalNavy,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                        )
+                                    }
                                 }
 
-                                if (isEnrolled) {
-                                    CheckBadge(
-                                        modifier = Modifier.align(Alignment.TopCenter)
+                                if (course.description.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text(
+                                        text = course.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
                         }
 
-                        if (rowCourses.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
+                        if (isEnrolled) {
+                            CheckBadge(
+                                modifier = Modifier.align(Alignment.TopEnd).padding(end = 12.dp)
+                            )
                         }
                     }
                 }
@@ -3614,7 +3712,7 @@ fun CourseDetailsScreen(
     ) {
         LearnHubTopBar(
             title = course.title,
-            subtitle = "${course.category} • ${course.duration}",
+            subtitle = "${CourseCatalogueCategory.formatLabel(course.category)} • ${course.duration}",
             onBack = onBack
         )
 
@@ -3634,8 +3732,8 @@ fun CourseDetailsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(144.dp),
-                    backgroundColor = PureWhite.copy(alpha = 0.14f),
-                    iconTint = IceSky
+                    backgroundColor = WarmIvory.copy(alpha = 0.14f),
+                    iconTint = WarmIvory
                 )
             }
         }
@@ -4233,7 +4331,18 @@ internal fun resolveSelectedCourseId(
         return course.id
     }
     val enrolledIds = userEnrollments.map { it.courseId }.toSet()
-    return allCourses.firstOrNull { it.title == course.title && it.id in enrolledIds }?.id
+    val targetCat = CourseCatalogueCategory.fromRawCategory(course.category)?.id
+        ?: course.category.trim()
+    val categoryMatches = allCourses.filter { entity ->
+        entity.title == course.title && (
+            targetCat.isBlank() ||
+                CourseCatalogueCategory.fromRawCategory(entity.category)?.id == targetCat ||
+                entity.category.trim().equals(targetCat, ignoreCase = true)
+            )
+    }
+    return categoryMatches.firstOrNull { it.id in enrolledIds }?.id
+        ?: categoryMatches.firstOrNull()?.id
+        ?: allCourses.firstOrNull { it.title == course.title && it.id in enrolledIds }?.id
         ?: allCourses.firstOrNull { it.title == course.title }?.id
         ?: ""
 }
@@ -4243,7 +4352,7 @@ internal suspend fun seedSampleDataIfNeeded(
     courseDao: CourseDao,
     announcementDao: AnnouncementDao,
     preferencesName: String = "learnhub_preferences"
-) {
+): CatalogueSeedReport {
     val preferences = withContext(Dispatchers.IO) {
         context.getSharedPreferences(
             preferencesName,
@@ -4251,25 +4360,12 @@ internal suspend fun seedSampleDataIfNeeded(
         )
     }
 
+    val seedReport = CourseCatalogueSeeder.seedCatalogueIfNeeded(courseDao)
+
     val coursesInitialized = withContext(Dispatchers.IO) {
         preferences.getBoolean("sample_courses_initialized", false)
     }
-
     if (!coursesInitialized) {
-        sampleCourses.forEach { course ->
-            if (courseDao.getCourseByTitleOnce(course.title) == null) {
-                courseDao.insertCourse(
-                    CourseEntity(
-                        title = course.title,
-                        instructor = course.instructor,
-                        description = course.description,
-                        duration = course.duration,
-                        category = course.category
-                    )
-                )
-            }
-        }
-
         withContext(Dispatchers.IO) {
             preferences.edit()
                 .putBoolean("sample_courses_initialized", true)
@@ -4319,6 +4415,8 @@ internal suspend fun seedSampleDataIfNeeded(
                 .apply()
         }
     }
+
+    return seedReport
 }
 
 internal suspend fun resolveOrInsertCourseId(
@@ -4340,6 +4438,20 @@ internal suspend fun resolveOrInsertCourseId(
         )
         courseDao.insertCourse(entity)
         return entity.id
+    }
+
+    val allCourses = courseDao.getAllCoursesOnce()
+    val targetCat = CourseCatalogueCategory.fromRawCategory(course.category)?.id
+        ?: course.category.trim()
+    val existingByCategoryAndTitle = allCourses.firstOrNull { entity ->
+        entity.title == course.title && (
+            targetCat.isBlank() ||
+                CourseCatalogueCategory.fromRawCategory(entity.category)?.id == targetCat ||
+                entity.category.trim().equals(targetCat, ignoreCase = true)
+            )
+    }
+    if (existingByCategoryAndTitle != null) {
+        return existingByCategoryAndTitle.id
     }
 
     val existingByTitle = courseDao.getCourseByTitleOnce(course.title)
