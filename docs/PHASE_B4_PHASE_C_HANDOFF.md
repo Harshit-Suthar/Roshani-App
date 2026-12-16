@@ -19,19 +19,25 @@
 
 - **`B4.1-08` (HIGH — Offline Cold-Launch Account Isolation):** Added `AccountScopeStore` (`SharedPreferencesAccountScopeStore` in `SyncServiceLocator.kt`) and updated `SyncEngine.onUserSignedIn` to clear account-agnostic server caches and `SYNCED` announcements when switching accounts without explicit logout (preserving `sync_operations` and unsynced rows). Gated `MainActivity.announcementsFlow` and `LmsAnnouncementsScreen` to fail closed on blank/unresolved user identity.
 - **`B4.1-07` (MEDIUM — Assignment Resubmission After Cold Restart):** Added `AssignmentDao.getLatestSubmissionForAssignmentAndUserOnce`, added `isCreate: Boolean = true` to `enqueueAssignmentSubmission` with coalescing for `CREATE` and `UPDATE`, blocked resubmission of `GRADED` submissions, and updated `AssignmentsScreen` to show `Resubmit` with prefilled existing values and double-tap protection.
-- **`B4.1-10` (HIGH — Course Conflict Resolution UI):** Added conflict summary banner, `"Sync Conflict"` badge, local-vs-server snapshot comparison dialog, malformed-snapshot safety, and explicit `"Use Server Version"`, `"Retry My Local Version"`, and `"Keep Unresolved"` actions in `CourseManagementScreen.kt`, wired to existing `SyncEngine.resolveConflictUseServer` / `resolveConflictRetryLocal` in `MainActivity.kt`.
+- **`B4.1-10` (HIGH — Course Conflict Resolution UI):** Added conflict summary banner, `"Sync Conflict"` badge, local-vs-server snapshot comparison dialog, malformed-snapshot safety, and explicit `"Use Server Version"`, `"Retry My Local Version"`, and `"Keep Unresolved"` actions in `CourseManagementScreen.kt`, wired to existing `SyncEngine.resolveConflictUseServer` / `resolveConflictRetryLocal` in `MainActivity.kt`. Live staging testing also caught and fixed a launch-sync overwrite bug by adding `excludedCourseIds` to `SupabaseCourseRepository.syncCoursesToRoom` and passing unresolved `COURSE` IDs from `MainActivity.kt` (unit tested in `SupabaseCourseCrudTest` and live verified).
 - **`B4.1-04` (LOW — System Back Navigation):** Added `resolveBackDestination(currentScreen, phase3ReturnScreen)` and `BackHandler` in `MainActivity.kt` covering all Compose routes while keeping root exit and dialog Back behavior intact.
 - **`B4.1-09` (INVESTIGATIVE — Cold-Start ANR):** Moved `CloudSyncWorker.doWork()` body onto `withContext(Dispatchers.IO)` and verified 5 repeated cold starts on `com.example.learnhub.staging` with `ANR_CRASH_HITS=0`.
+- **Instrumented Test Stability:** Replaced `@Before`/`@After` DB teardown in `Phase4RoleAndDashboardUiTest.kt` with `RuleChain.outerRule(databaseRule).around(composeRule)` and verified single-pass `:app:connectedDebugAndroidTest` `82/82 PASS` (executed prior to the 2-file `excludedCourseIds` launch-sync fix).
+
+## Live Staging Verification Status (Post B.4.2 Rebuilt `app-staging.apk`)
+
+- **`B4.1-04`, `B4.1-07`, `B4.1-08`, `B4.1-10`:** All **PASS** interactively on `com.example.learnhub.staging` vs `jnkvtexlalmgmgmjnvec` (see `PHASE_B4_2_TEST_REPORT.md`).
+- **Staging Hygiene:** Verified exact `Content-Range=*/0` across all 12 tables after cleanup.
+- **JVM Unit Tests / Lint:** `73/73 PASS` (`12` suites), `lintDebug`: `0` errors, `39` warnings.
 
 ## Remaining Items Before Production Rollout
 
-1. **Manual Staging UI Walkthrough (Post B.4.2 APK):** Re-verify the updated `app-staging.apk` interactively with live synthetic accounts (offline cold launch account switch, submit + restart + resubmit, course conflict resolution buttons, system Back gestures).
-2. **Single-Pass Full Instrumented Run:** Run `:app:connectedDebugAndroidTest` once end-to-end in CI/emulator so all 82 tests record in a single XML report.
-3. **Email OTP Staging Verification:** Configure a staging SMTP/email sandbox provider, run `auth-otp-send` → inbox → `auth-otp-verify`, and verify resend cooldown / expiration live.
-4. **Google OAuth Staging Verification:** Configure Google OAuth client ID/secret and redirect URIs in `jnkvtexlalmgmgmjnvec` (`external.google = true`) and verify full PKCE sign-in end-to-end on device.
-5. **Physical Two-Device Conflict Test:** Repeat the two-session conflict test on two physical devices using the new `CourseManagementScreen` conflict UI controls.
-6. **Supabase Auth Hardening:** Enable leaked password protection (`auth_leaked_password_protection`) in Supabase Auth settings where supported by plan.
-7. **Production Release Gate (Separate Approved Task):** Never apply pending migrations to `kwglzrrtjukqjdwzcprn` until backups, dry-run upgrade verification, and explicit release approval are complete.
+1. **Email OTP Staging Verification (External Provider):** Configure a staging SMTP/email sandbox provider, run `auth-otp-send` → inbox → `auth-otp-verify`, and verify resend cooldown / expiration live.
+2. **Google OAuth Staging Verification (External Provider):** Configure Google OAuth client ID/secret and redirect URIs in `jnkvtexlalmgmgmjnvec` (`external.google = true`) and verify full PKCE sign-in end-to-end on device.
+3. **Physical Two-Device Conflict Test:** Repeat the two-session conflict test on two physical devices using the new `CourseManagementScreen` conflict UI controls.
+4. **Post-`excludedCourseIds` Full Instrumented Re-Run (CI/Release QA):** Optional full re-run of `:app:connectedDebugAndroidTest` on the final commit HEAD (the single-pass `82/82` run executed immediately before the 2-file `excludedCourseIds` fix).
+5. **Supabase Auth Hardening:** Enable leaked password protection (`auth_leaked_password_protection`) in Supabase Auth settings where supported by plan.
+6. **Production Release Gate (Separate Approved Task):** Never apply pending migrations to `kwglzrrtjukqjdwzcprn` until backups, dry-run upgrade verification, and explicit release approval are complete.
 
 ## Engineering Notes
 
