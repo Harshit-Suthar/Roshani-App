@@ -16,9 +16,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.learnhub.data.CourseEntity
+import com.example.learnhub.data.SupabaseCourse
 import com.example.learnhub.lms.CourseStatus
 import com.example.learnhub.lms.EnrollmentType
+import com.example.learnhub.sync.SyncOperationEntity
 import com.example.learnhub.ui.theme.*
+import kotlinx.serialization.json.Json
+
+private val conflictSnapshotJson = Json { ignoreUnknownKeys = true }
 
 @Composable
 fun CourseManagementScreen(
@@ -36,7 +41,12 @@ fun CourseManagementScreen(
     onOpenCurriculum: ((CourseEntity) -> Unit)? = null,
     onOpenQuizzes: ((CourseEntity) -> Unit)? = null,
     onOpenAssignments: ((CourseEntity) -> Unit)? = null,
-    onOpenEnrollments: ((CourseEntity) -> Unit)? = null
+    onOpenEnrollments: ((CourseEntity) -> Unit)? = null,
+    courseConflicts: Map<String, SyncOperationEntity> = emptyMap(),
+    resolvingCourseIds: Set<String> = emptySet(),
+    conflictStatusMessage: String? = null,
+    onUseServerVersion: ((SyncOperationEntity) -> Unit)? = null,
+    onRetryLocalVersion: ((SyncOperationEntity) -> Unit)? = null
 ) {
 
     var showDialog by remember { mutableStateOf(false) }
@@ -46,6 +56,7 @@ fun CourseManagementScreen(
     var editingCourse by remember {
         mutableStateOf<CourseEntity?>(null)
     }
+    var conflictCourseId by remember { mutableStateOf<String?>(null) }
 
     var searchQuery by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf("all") }
@@ -136,6 +147,39 @@ fun CourseManagementScreen(
                 }
             }
 
+            if (courseConflicts.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = DangerRed.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, DangerRed.copy(alpha = 0.4f))
+                ) {
+                    Text(
+                        text = "${courseConflicts.size} course sync conflict(s) require manual resolution before changes can finish syncing.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DangerRed,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
+            conflictStatusMessage?.takeIf { it.isNotBlank() }?.let { msg ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = SurfaceTint,
+                    border = BorderStroke(1.dp, OutlineBorder)
+                ) {
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NavyAbyss,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -164,11 +208,16 @@ fun CourseManagementScreen(
                     key = { it.id },
                     contentType = { "managed_course" }
                 ) { course ->
+                    val conflictOp = courseConflicts[course.id]
+                    val isResolvingConflict = course.id in resolvingCourseIds
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(18.dp),
                         color = if (course.isArchived) SurfaceTint else PureWhite,
-                        border = BorderStroke(1.dp, OutlineBorder)
+                        border = BorderStroke(
+                            width = if (conflictOp != null) 2.dp else 1.dp,
+                            color = if (conflictOp != null) DangerRed else OutlineBorder
+                        )
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -188,6 +237,23 @@ fun CourseManagementScreen(
                                 )
 
                                 Spacer(modifier = Modifier.width(8.dp))
+
+                                if (conflictOp != null) {
+                                    Surface(
+                                        color = DangerRed.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Text(
+                                            text = "Sync Conflict",
+                                            color = DangerRed,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
 
                                 if (course.isArchived) {
                                     Surface(
@@ -217,6 +283,40 @@ fun CourseManagementScreen(
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                     )
+                                }
+                            }
+
+                            if (conflictOp != null) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = DangerRed.copy(alpha = 0.08f)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = conflictOp.lastErrorMessage?.takeIf { it.isNotBlank() }
+                                                ?: "Server version changed while you had unsynced local edits.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = DangerRed
+                                        )
+                                        Button(
+                                            onClick = { conflictCourseId = course.id },
+                                            enabled = !isResolvingConflict,
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = DangerRed,
+                                                contentColor = PureWhite
+                                            )
+                                        ) {
+                                            Text(
+                                                text = if (isResolvingConflict) "Resolving..." else "Resolve Conflict",
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
@@ -531,6 +631,140 @@ fun CourseManagementScreen(
                     )
                 ) {
                     Text("Cancel", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        )
+    }
+
+    val activeConflictOp = conflictCourseId?.let { courseConflicts[it] }
+    val activeConflictCourse = conflictCourseId?.let { id -> courses.firstOrNull { it.id == id } }
+    if (activeConflictOp != null && activeConflictCourse != null) {
+        val serverSnapshot = remember(activeConflictOp.conflictServerJson) {
+            activeConflictOp.conflictServerJson?.let { raw ->
+                runCatching { conflictSnapshotJson.decodeFromString<SupabaseCourse>(raw) }.getOrNull()
+            }
+        }
+        val isResolving = activeConflictCourse.id in resolvingCourseIds
+
+        AlertDialog(
+            onDismissRequest = { if (!isResolving) conflictCourseId = null },
+            containerColor = PureWhite,
+            titleContentColor = NavyAbyss,
+            title = {
+                Text(
+                    text = "Resolve Course Conflict",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = activeConflictOp.lastErrorMessage?.takeIf { it.isNotBlank() }
+                            ?: "This course was modified on the server while you had unsynced local changes. Choose which version to keep.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DangerRed
+                    )
+
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = SurfaceTint,
+                        border = BorderStroke(1.dp, OutlineBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("Your Local Version", fontWeight = FontWeight.Bold, color = NavyAbyss)
+                            Text("Title: ${activeConflictCourse.title}", style = MaterialTheme.typography.bodySmall)
+                            Text("Instructor: ${activeConflictCourse.instructor}", style = MaterialTheme.typography.bodySmall)
+                            Text("Duration: ${activeConflictCourse.duration} • Category: ${activeConflictCourse.category}", style = MaterialTheme.typography.bodySmall)
+                            Text("Status: ${activeConflictCourse.status}", style = MaterialTheme.typography.bodySmall)
+                            Text("Description: ${activeConflictCourse.description}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        }
+                    }
+
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = IceSky.copy(alpha = 0.35f),
+                        border = BorderStroke(1.dp, SteelBlue.copy(alpha = 0.5f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("Server Version", fontWeight = FontWeight.Bold, color = RoyalNavy)
+                            if (serverSnapshot != null) {
+                                Text("Title: ${serverSnapshot.title}", style = MaterialTheme.typography.bodySmall)
+                                Text("Instructor: ${serverSnapshot.instructor}", style = MaterialTheme.typography.bodySmall)
+                                Text("Duration: ${serverSnapshot.duration} • Category: ${serverSnapshot.category}", style = MaterialTheme.typography.bodySmall)
+                                Text("Status: ${serverSnapshot.status ?: "published"}", style = MaterialTheme.typography.bodySmall)
+                                Text("Description: ${serverSnapshot.description}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            } else {
+                                Text(
+                                    text = "Server snapshot unavailable. You can retry your local version to re-check against the server.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    conflictStatusMessage?.takeIf { it.isNotBlank() }?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = DangerRed
+                        )
+                    }
+
+                    if (isResolving) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = RoyalNavy)
+                            Text("Resolving conflict...", style = MaterialTheme.typography.bodySmall, color = RoyalNavy)
+                        }
+                    }
+
+                    Button(
+                        onClick = { onUseServerVersion?.invoke(activeConflictOp) },
+                        enabled = !isResolving && serverSnapshot != null && onUseServerVersion != null,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RoyalNavy,
+                            contentColor = PureWhite
+                        )
+                    ) {
+                        Text("Use Server Version", fontWeight = FontWeight.SemiBold)
+                    }
+
+                    OutlinedButton(
+                        onClick = { onRetryLocalVersion?.invoke(activeConflictOp) },
+                        enabled = !isResolving && onRetryLocalVersion != null,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, SteelBlue),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalNavy)
+                    ) {
+                        Text("Retry My Local Version", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(
+                    enabled = !isResolving,
+                    onClick = { conflictCourseId = null },
+                    colors = ButtonDefaults.textButtonColors(contentColor = TextSecondary)
+                ) {
+                    Text("Keep Unresolved", fontWeight = FontWeight.SemiBold)
                 }
             }
         )

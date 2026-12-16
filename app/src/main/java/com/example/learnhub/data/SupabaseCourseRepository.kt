@@ -587,7 +587,8 @@ class SupabaseCourseRepository(
 
     suspend fun syncCoursesToRoom(
         courseDao: CourseDao,
-        pageSize: Int = DEFAULT_PAGE_SIZE
+        pageSize: Int = DEFAULT_PAGE_SIZE,
+        excludedCourseIds: Set<String> = emptySet()
     ): CourseSyncResult = withContext(Dispatchers.IO) {
         require(pageSize > 0) { "Page size must be > 0." }
 
@@ -610,8 +611,15 @@ class SupabaseCourseRepository(
                     }
                 }
 
-                if (validEntities.isNotEmpty()) {
-                    syncedCoursesCount += courseDao.upsertCloudCourses(validEntities)
+                // Never clobber courses that have unresolved local sync operations or conflicts.
+                val entitiesToUpsert = if (excludedCourseIds.isEmpty()) {
+                    validEntities
+                } else {
+                    validEntities.filter { it.id !in excludedCourseIds }
+                }
+
+                if (entitiesToUpsert.isNotEmpty()) {
+                    syncedCoursesCount += courseDao.upsertCloudCourses(entitiesToUpsert)
                 }
 
                 if (!pageResult.hasMore || pageResult.items.isEmpty() || validEntities.isEmpty()) {
@@ -633,7 +641,9 @@ class SupabaseCourseRepository(
                 pagesFetched = pagesFetched,
                 syncedCoursesCount = syncedCoursesCount,
                 isComplete = false,
-                errorMessage = e.message ?: "Unable to sync courses from cloud."
+                errorMessage = com.example.learnhub.sync.SyncPayloadSanitizer.sanitizeErrorMessage(
+                    e.message ?: "Unable to sync courses from cloud."
+                )
             )
         }
     }

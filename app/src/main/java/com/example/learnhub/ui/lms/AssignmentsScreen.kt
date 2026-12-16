@@ -46,7 +46,7 @@ fun AssignmentsScreen(
 
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingAssignment by remember { mutableStateOf<AssignmentEntity?>(null) }
-    var submitTarget by remember { mutableStateOf<AssignmentEntity?>(null) }
+    var submitTarget by remember { mutableStateOf<Pair<AssignmentEntity, AssignmentSubmissionEntity?>?>(null) }
     var reviewTarget by remember { mutableStateOf<AssignmentEntity?>(null) }
 
     val fmt = remember { SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()) }
@@ -116,7 +116,7 @@ fun AssignmentsScreen(
                             canManage = canManage,
                             dateFormat = fmt,
                             onEdit = { editingAssignment = item; showCreateDialog = true },
-                            onSubmit = { submitTarget = item },
+                            onSubmit = { existing -> submitTarget = item to existing },
                             onReview = { reviewTarget = if (reviewTarget?.id == item.id) null else item },
                             isReviewExpanded = reviewTarget?.id == item.id,
                             actorRole = userRole,
@@ -172,18 +172,51 @@ fun AssignmentsScreen(
         )
     }
 
-    submitTarget?.let { target ->
-        var text by remember { mutableStateOf("") }
-        var attachmentUrl by remember { mutableStateOf("") }
-        var attachmentName by remember { mutableStateOf("") }
+    submitTarget?.let { (target, existingSubmission) ->
+        val isResubmit = existingSubmission != null
+        var text by remember(target.id, existingSubmission?.id, existingSubmission?.updatedAt) {
+            mutableStateOf(existingSubmission?.submissionText.orEmpty())
+        }
+        var attachmentUrl by remember(target.id, existingSubmission?.id, existingSubmission?.updatedAt) {
+            mutableStateOf(existingSubmission?.attachmentUrl.orEmpty())
+        }
+        var attachmentName by remember(target.id, existingSubmission?.id, existingSubmission?.updatedAt) {
+            mutableStateOf(existingSubmission?.attachmentName.orEmpty())
+        }
+        var isSubmitting by remember(target.id) { mutableStateOf(false) }
         AlertDialog(
-            onDismissRequest = { submitTarget = null },
-            title = { Text("Submit: ${target.title}") },
+            onDismissRequest = { if (!isSubmitting) submitTarget = null },
+            title = { Text(if (isResubmit) "Resubmit: ${target.title}" else "Submit: ${target.title}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = text, onValueChange = { text = it }, label = { Text("Submission text") }, minLines = 3)
-                    OutlinedTextField(value = attachmentUrl, onValueChange = { attachmentUrl = it }, label = { Text("HTTPS Attachment URL (optional)") }, singleLine = true)
-                    OutlinedTextField(value = attachmentName, onValueChange = { attachmentName = it }, label = { Text("Attachment label (optional)") }, singleLine = true)
+                    if (isResubmit) {
+                        Text(
+                            text = "Updating your existing ${existingSubmission.status} submission.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SteelBlue
+                        )
+                    }
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        label = { Text("Submission text") },
+                        minLines = 3,
+                        enabled = !isSubmitting
+                    )
+                    OutlinedTextField(
+                        value = attachmentUrl,
+                        onValueChange = { attachmentUrl = it },
+                        label = { Text("HTTPS Attachment URL (optional)") },
+                        singleLine = true,
+                        enabled = !isSubmitting
+                    )
+                    OutlinedTextField(
+                        value = attachmentName,
+                        onValueChange = { attachmentName = it },
+                        label = { Text("Attachment label (optional)") },
+                        singleLine = true,
+                        enabled = !isSubmitting
+                    )
                     Text(
                         text = "Direct binary file upload is unavailable (Supabase Storage is not configured). Share a validated HTTPS link instead.",
                         style = MaterialTheme.typography.bodySmall,
@@ -192,20 +225,46 @@ fun AssignmentsScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    scope.launch {
-                        val res = assignmentRepository.submitAssignment(
-                            userEmail, userId, target.id, text,
-                            attachmentUrl.ifBlank { null }, attachmentName.ifBlank { null }
-                        )
-                        when (res) {
-                            is LmsResult.Success -> { isError = false; feedback = "Assignment submitted."; submitTarget = null }
-                            is LmsResult.Failure -> { isError = true; feedback = res.message }
+                Button(
+                    enabled = !isSubmitting,
+                    onClick = {
+                        if (isSubmitting) return@Button
+                        isSubmitting = true
+                        scope.launch {
+                            try {
+                                val res = assignmentRepository.submitAssignment(
+                                    userEmail, userId, target.id, text,
+                                    attachmentUrl.ifBlank { null }, attachmentName.ifBlank { null }
+                                )
+                                when (res) {
+                                    is LmsResult.Success -> {
+                                        isError = false
+                                        feedback = if (isResubmit) "Assignment resubmitted." else "Assignment submitted."
+                                        submitTarget = null
+                                    }
+                                    is LmsResult.Failure -> {
+                                        isError = true
+                                        feedback = res.message
+                                    }
+                                }
+                            } finally {
+                                isSubmitting = false
+                            }
                         }
                     }
-                }) { Text("Submit") }
+                ) {
+                    Text(
+                        when {
+                            isSubmitting -> "Saving..."
+                            isResubmit -> "Resubmit"
+                            else -> "Submit"
+                        }
+                    )
+                }
             },
-            dismissButton = { TextButton(onClick = { submitTarget = null }) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(enabled = !isSubmitting, onClick = { submitTarget = null }) { Text("Cancel") }
+            }
         )
     }
 }
@@ -218,7 +277,7 @@ private fun AssignmentCard(
     canManage: Boolean,
     dateFormat: SimpleDateFormat,
     onEdit: () -> Unit,
-    onSubmit: () -> Unit,
+    onSubmit: (AssignmentSubmissionEntity?) -> Unit,
     onReview: () -> Unit,
     isReviewExpanded: Boolean,
     actorRole: String?,
@@ -269,7 +328,20 @@ private fun AssignmentCard(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!canManage) {
-                    Button(onClick = onSubmit) { Text(if (mySubs.isEmpty()) "Submit" else "Resubmit") }
+                    val latest = mySubs.firstOrNull()
+                    val isGraded = latest?.status == SubmissionStatus.GRADED
+                    Button(
+                        onClick = { onSubmit(latest) },
+                        enabled = !isGraded
+                    ) {
+                        Text(
+                            when {
+                                isGraded -> "Graded"
+                                latest != null -> "Resubmit"
+                                else -> "Submit"
+                            }
+                        )
+                    }
                 } else {
                     TextButton(onClick = onEdit) { Text("Edit") }
                     TextButton(onClick = onReview) { Text(if (isReviewExpanded) "Hide Submissions" else "Review Submissions") }

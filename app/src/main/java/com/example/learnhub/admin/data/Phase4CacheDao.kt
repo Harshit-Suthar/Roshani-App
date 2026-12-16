@@ -137,6 +137,20 @@ interface Phase4CacheDao {
         }
     }
 
+    @Query("DELETE FROM admin_settings_cache")
+    suspend fun clearSettings()
+
     @Query("UPDATE management_alerts_cache SET isRead = 1 WHERE id = :alertId")
     suspend fun markAlertRead(alertId: String)
+
+    @Transaction
+    suspend fun clearAllCaches() {
+        clearFacultyAssignments()
+        clearBatches()
+        clearBatchMemberships()
+        clearCategories()
+        clearSettings()
+        clearAuditLogs()
+        clearAlerts()
+    }
 }

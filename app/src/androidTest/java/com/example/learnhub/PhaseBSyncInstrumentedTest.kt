@@ -66,6 +66,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -557,6 +558,203 @@ class PhaseBSyncInstrumentedTest {
         assertEquals(SyncStatus.PENDING_UPLOAD, db.courseSectionDao().getSectionByIdOnce("sec-retry")?.syncStatus)
     }
 
+    @Test
+    fun b402_submissionSync_replacesProvisionalLocalIdWithoutDuplicate() = runBlocking {
+        val course = CourseEntity(
+            id = "c-b402", title = "Course B402", instructor = "A", description = "D",
+            duration = "2W", category = "CS", updatedAt = fakeNowMs
+        )
+        val assignment = AssignmentEntity(
+            id = "asg-b402", courseId = "c-b402", title = "A B402", description = "D",
+            syncStatus = SyncStatus.SYNCED, updatedAt = fakeNowMs
+        )
+        val localSub = AssignmentSubmissionEntity(
+            id = "sub-local-provisional-b402",
+            assignmentId = "asg-b402",
+            courseId = "c-b402",
+            userEmail = emailA,
+            userId = userA,
+            submissionText = "My offline submission",
+            status = "submitted",
+            submittedAt = fakeNowMs,
+            updatedAt = fakeNowMs,
+            syncStatus = SyncStatus.PENDING_UPLOAD
+        )
+        db.courseDao().insertCourse(course)
+        db.assignmentDao().upsertAssignment(assignment)
+        db.assignmentDao().upsertSubmission(localSub)
+
+        engine.enqueueAssignmentSubmission(
+            userA,
+            emailA,
+            AssignmentSubmissionSyncPayload(
+                localSubmissionId = localSub.id,
+                assignmentId = assignment.id,
+                courseId = course.id,
+                clientRequestId = "req-b402-1",
+                submissionText = localSub.submissionText
+            )
+        )
+
+        val run = engine.processPendingOperations(userA)
+        assertEquals(1, run.succeeded)
+
+        // Provisional local row must be removed; server row ("sub-srv-1") must be the sole row
+        assertNull(db.assignmentDao().getSubmissionByIdOnce(localSub.id))
+        val synced = db.assignmentDao().getSubmissionByIdOnce("sub-srv-1")
+        assertNotNull(synced)
+        assertEquals(SyncStatus.SYNCED, synced?.syncStatus)
+        assertEquals("My offline submission", synced?.submissionText)
+        assertEquals(0, db.syncOperationDao().countRunnableForOwner(userA))
+    }
+
+    @Test
+    fun b403_clearAccountScopedCachesOnSignOut_clearsPhase4CachesAndSyncedAnnouncements_preservesPendingAndQueue() = runBlocking {
+        val cacheDao = db.phase4CacheDao()
+        cacheDao.insertFacultyAssignments(
+            listOf(
+                com.example.learnhub.admin.data.FacultyCourseAssignmentCacheEntity(
+                    id = "fca-1", facultyUserId = userA, facultyName = "Fac", facultyRole = "Faculty",
+                    courseId = "c-1", courseTitle = "Course", courseCategory = "CS"
+                )
+            )
+        )
+        cacheDao.insertBatches(
+            listOf(
+                com.example.learnhub.admin.data.BatchCacheEntity(
+                    id = "batch-1", name = "Batch 1", code = "B1", courseId = "c-1",
+                    courseTitle = "Course", academicTerm = "2026"
+                )
+            )
+        )
+        cacheDao.insertBatchMemberships(
+            listOf(
+                com.example.learnhub.admin.data.BatchMembershipCacheEntity(
+                    id = "bm-1", batchId = "batch-1", userId = userA, memberRole = "STUDENT"
+                )
+            )
+        )
+        cacheDao.insertCategories(
+            listOf(
+                com.example.learnhub.admin.data.CourseCategoryCacheEntity(
+                    id = "cat-1", name = "Security"
+                )
+            )
+        )
+        cacheDao.upsertSettings(
+            com.example.learnhub.admin.data.AdminSettingsCacheEntity(
+                organizationName = "Test Org"
+            )
+        )
+        cacheDao.insertAuditLogs(
+            listOf(
+                com.example.learnhub.admin.data.AuditLogCacheEntity(
+                    id = "log-1", eventType = "TEST", status = "OK", createdAt = "2026-12-15T00:00:00Z"
+                )
+            )
+        )
+        cacheDao.insertAlerts(
+            listOf(
+                com.example.learnhub.admin.data.ManagementAlertCacheEntity(
+                    id = "alert-1", title = "Alert", message = "Msg", alertType = "INFO",
+                    severity = "LOW", createdAt = "2026-12-15T00:00:00Z"
+                )
+            )
+        )
+
+        db.announcementDao().insertAnnouncement(
+            AnnouncementEntity(
+                title = "Synced remote announcement", message = "From User A",
+                remoteId = "ann-synced-b403", syncStatus = SyncStatus.SYNCED
+            )
+        )
+        db.announcementDao().insertAnnouncement(
+            AnnouncementEntity(
+                title = "Pending offline announcement", message = "Unsynced draft",
+                remoteId = "ann-pending-b403", syncStatus = SyncStatus.PENDING_UPLOAD
+            )
+        )
+        engine.enqueueAnnouncementUpsert(
+            userA, emailA,
+            AnnouncementSyncPayload(0, "ann-pending-b403", null, "Pending offline announcement", "Unsynced draft"),
+            isCreate = true
+        )
+
+        engine.clearAccountScopedCachesOnSignOut()
+
+        assertTrue(cacheDao.getActiveFacultyAssignmentsOnce().isEmpty())
+        assertTrue(cacheDao.getBatchesOnce().isEmpty())
+        assertTrue(cacheDao.getBatchMembersOnce("batch-1").isEmpty())
+        assertTrue(cacheDao.getCategoriesOnce().isEmpty())
+        assertNull(cacheDao.getSettingsOnce())
+        assertTrue(cacheDao.getAuditLogsOnce().isEmpty())
+        assertTrue(cacheDao.getAlertsOnce().isEmpty())
+
+        assertNull(db.announcementDao().getByRemoteIdOnce("ann-synced-b403"))
+        assertNotNull(db.announcementDao().getByRemoteIdOnce("ann-pending-b403"))
+        assertEquals(1, db.syncOperationDao().countRunnableForOwner(userA))
+    }
+
+    @Test
+    fun b41_pullCourseContentPopulatesAllModulesAndSkipsUnresolvedLocalEdits() = runBlocking {
+        val courseId = "course-b41-content"
+        db.courseDao().upsertCloudCourses(
+            listOf(
+                CourseEntity(
+                    id = courseId, title = "Cloud Content Course", instructor = "Staff",
+                    description = "Desc", duration = "1h", category = "CS", status = "published"
+                )
+            )
+        )
+        // Seed a local pending section edit that must NOT be overwritten
+        val pendingSection = CourseSectionEntity(
+            id = "sec-pending-local", courseId = courseId,
+            title = "Local Pending Title", sortOrder = 0, isPublished = true,
+            syncStatus = SyncStatus.PENDING_UPLOAD
+        )
+        db.courseSectionDao().upsertSection(pendingSection)
+        engine.enqueueSectionUpsert(userA, emailA, pendingSection, isCreate = false, baseUpdatedAt = 1000L)
+
+        lmsRemote.remoteSections += listOf(
+            SupabaseCourseSectionDto("sec-pending-local", courseId, "Server Stale Title", "", 0, true),
+            SupabaseCourseSectionDto("sec-cloud-1", courseId, "Module 1: Setup", "Intro", 1, true)
+        )
+        lmsRemote.remoteLessons += listOf(
+            SupabaseLessonDto("les-cloud-1", courseId, "sec-cloud-1", 1, "Lesson 1: Arch", "Desc", "text", "Body", null, "10 min", 0, true, false)
+        )
+        lmsRemote.remoteResources += listOf(
+            SupabaseLessonResourceDto("res-cloud-1", "les-cloud-1", courseId, "Guide PDF", "link", "https://example.com/guide", null, 0)
+        )
+        lmsRemote.remoteQuizzes += listOf(
+            SupabaseQuizDto("quiz-cloud-1", courseId, "les-cloud-1", "Quick Quiz", "Pick one", 60f, 3, true)
+        )
+        lmsRemote.remoteQuestions += listOf(
+            SupabaseStudentQuizQuestionDto("q-cloud-1", "quiz-cloud-1", courseId, "Which DB?", "multiple_choice", 1, 0)
+        )
+        lmsRemote.remoteOptions += listOf(
+            SupabaseStudentQuizOptionDto("opt-cloud-1", "q-cloud-1", courseId, "Room", 0),
+            SupabaseStudentQuizOptionDto("opt-cloud-2", "q-cloud-1", courseId, "Flat file", 1)
+        )
+        lmsRemote.remoteAssignments += listOf(
+            SupabaseAssignmentDto("asg-cloud-1", courseId, "les-cloud-1", "Summary", "Write summary", null, 100, true)
+        )
+
+        val ok = engine.pullCourseContent(courseId, userA)
+        assertTrue(ok)
+
+        // Unresolved local section preserved; remote section, lesson, resource, quiz, question, options, assignment synced
+        assertEquals("Local Pending Title", db.courseSectionDao().getSectionByIdOnce("sec-pending-local")?.title)
+        assertEquals("Module 1: Setup", db.courseSectionDao().getSectionByIdOnce("sec-cloud-1")?.title)
+        assertEquals("Lesson 1: Arch", db.lessonDao().getLessonByIdOnce("les-cloud-1")?.title)
+        assertEquals(1, db.lessonResourceDao().getResourcesForLessonOnce("les-cloud-1").size)
+        assertEquals("Quick Quiz", db.quizDao().getQuizByIdOnce("quiz-cloud-1")?.title)
+        assertEquals(1, db.quizDao().getQuestionsForQuizOnce("quiz-cloud-1").size)
+        val syncedOptions = db.quizDao().getOptionsForQuestionOnce("q-cloud-1")
+        assertEquals(2, syncedOptions.size)
+        assertTrue(syncedOptions.all { it.isCorrect == null })
+        assertEquals("Summary", db.assignmentDao().getAssignmentByIdOnce("asg-cloud-1")?.title)
+    }
+
     private class CountingScheduler : SyncScheduler {
         var immediateCount = 0
         override fun scheduleImmediate() { immediateCount++ }
@@ -596,6 +794,13 @@ class PhaseBSyncInstrumentedTest {
     private class FakeLmsRemote : LmsRemoteDataSource {
         val seenQuizReqIds = mutableListOf<String>()
         val remoteProgress = mutableListOf<SupabaseLessonProgressDto>()
+        val remoteSections = mutableListOf<SupabaseCourseSectionDto>()
+        val remoteLessons = mutableListOf<SupabaseLessonDto>()
+        val remoteResources = mutableListOf<SupabaseLessonResourceDto>()
+        val remoteQuizzes = mutableListOf<SupabaseQuizDto>()
+        val remoteQuestions = mutableListOf<SupabaseStudentQuizQuestionDto>()
+        val remoteOptions = mutableListOf<SupabaseStudentQuizOptionDto>()
+        val remoteAssignments = mutableListOf<SupabaseAssignmentDto>()
         val replaceQuizOptionsCalls = mutableListOf<String>()
         var replaceQuizOptionsResult = true
         var throwDuplicateOnSubmission = false
@@ -605,17 +810,17 @@ class PhaseBSyncInstrumentedTest {
             permanentFailure?.let { throw it }
         }
 
-        override suspend fun fetchSections(courseId: String): List<SupabaseCourseSectionDto> = emptyList()
+        override suspend fun fetchSections(courseId: String): List<SupabaseCourseSectionDto> = remoteSections.filter { it.courseId == courseId }
         override suspend fun upsertSection(dto: com.example.learnhub.lms.SupabaseCourseSectionWriteDto): SupabaseCourseSectionDto {
             maybeFail()
             return SupabaseCourseSectionDto(dto.id, dto.courseId, dto.title, dto.description, dto.sortOrder, dto.isPublished, Instant.now().toString(), Instant.now().toString())
         }
-        override suspend fun fetchLessons(courseId: String): List<SupabaseLessonDto> = emptyList()
+        override suspend fun fetchLessons(courseId: String): List<SupabaseLessonDto> = remoteLessons.filter { it.courseId == courseId }
         override suspend fun upsertLesson(dto: com.example.learnhub.lms.SupabaseLessonWriteDto): SupabaseLessonDto {
             maybeFail()
             return SupabaseLessonDto(dto.id, dto.courseId, dto.sectionId, dto.legacyLessonNumber, dto.title, dto.description, dto.lessonType, dto.content, dto.mediaUrl, dto.duration, dto.sortOrder, dto.isPublished, dto.isPreview, Instant.now().toString(), Instant.now().toString())
         }
-        override suspend fun fetchResources(courseId: String): List<SupabaseLessonResourceDto> = emptyList()
+        override suspend fun fetchResources(courseId: String): List<SupabaseLessonResourceDto> = remoteResources.filter { it.courseId == courseId }
         override suspend fun upsertResource(dto: com.example.learnhub.lms.SupabaseLessonResourceWriteDto): SupabaseLessonResourceDto {
             maybeFail()
             return SupabaseLessonResourceDto(dto.id, dto.lessonId, dto.courseId, dto.title, dto.resourceType, dto.url, dto.mimeType, dto.sortOrder)
@@ -630,13 +835,13 @@ class PhaseBSyncInstrumentedTest {
             maybeFail()
             return dto
         }
-        override suspend fun fetchQuizzes(courseId: String): List<SupabaseQuizDto> = emptyList()
+        override suspend fun fetchQuizzes(courseId: String): List<SupabaseQuizDto> = remoteQuizzes.filter { it.courseId == courseId }
         override suspend fun upsertQuiz(dto: com.example.learnhub.lms.SupabaseQuizWriteDto): SupabaseQuizDto {
             maybeFail()
             return SupabaseQuizDto(dto.id, dto.courseId, dto.lessonId, dto.title, dto.instructions, dto.passingPercentage, dto.maxAttempts, dto.isPublished, dto.availableFrom, dto.availableUntil, dto.createdBy, Instant.now().toString(), Instant.now().toString())
         }
-        override suspend fun fetchStudentQuestions(quizId: String): List<SupabaseStudentQuizQuestionDto> = emptyList()
-        override suspend fun fetchStudentOptions(quizQuestionIds: List<String>): List<SupabaseStudentQuizOptionDto> = emptyList()
+        override suspend fun fetchStudentQuestions(quizId: String): List<SupabaseStudentQuizQuestionDto> = remoteQuestions.filter { it.quizId == quizId }
+        override suspend fun fetchStudentOptions(quizQuestionIds: List<String>): List<SupabaseStudentQuizOptionDto> = remoteOptions.filter { it.questionId in quizQuestionIds }
         override suspend fun upsertQuizQuestion(dto: SupabaseQuizQuestionWriteDto): SupabaseStudentQuizQuestionDto {
             maybeFail()
             return SupabaseStudentQuizQuestionDto(dto.id, dto.quizId, dto.courseId, dto.questionText, dto.questionType, dto.points, dto.sortOrder)
@@ -660,7 +865,7 @@ class PhaseBSyncInstrumentedTest {
             seenQuizReqIds += clientRequestId
             return SubmitQuizAttemptRpcResult("att-srv-1", 1, 1, 0, 0, 1, 1, 100f, true, Instant.now().toString())
         }
-        override suspend fun fetchAssignments(courseId: String): List<SupabaseAssignmentDto> = emptyList()
+        override suspend fun fetchAssignments(courseId: String): List<SupabaseAssignmentDto> = remoteAssignments.filter { it.courseId == courseId }
         override suspend fun upsertAssignment(dto: com.example.learnhub.lms.SupabaseAssignmentWriteDto): SupabaseAssignmentDto {
             maybeFail()
             return SupabaseAssignmentDto(dto.id, dto.courseId, dto.lessonId, dto.title, dto.description, dto.dueAt, dto.maxScore, dto.isPublished, dto.createdBy, Instant.now().toString(), Instant.now().toString())

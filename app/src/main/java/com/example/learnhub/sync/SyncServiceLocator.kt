@@ -1,6 +1,7 @@
 package com.example.learnhub.sync
 
 import android.content.Context
+import androidx.core.content.edit
 import com.example.learnhub.SupabaseClientProvider
 import com.example.learnhub.data.LearnHubDatabase
 import com.example.learnhub.data.PostgrestCourseRemoteDataSource
@@ -45,7 +46,8 @@ object SyncServiceLocator {
                 courseRemote = PostgrestCourseRemoteDataSource(),
                 lmsRemote = PostgrestLmsRemoteDataSource(),
                 sessionProvider = sessionProvider,
-                scheduler = SyncSchedulerImpl(ctx)
+                scheduler = SyncSchedulerImpl(ctx),
+                accountScopeStore = SharedPreferencesAccountScopeStore(ctx)
             ).also { _syncEngine = it }
         }
 
@@ -57,5 +59,31 @@ object SyncServiceLocator {
                 }
             }
         }
+    }
+}
+
+private class SharedPreferencesAccountScopeStore(context: Context) : AccountScopeStore {
+    private val prefs = context.applicationContext.getSharedPreferences(
+        PREFS_NAME,
+        Context.MODE_PRIVATE
+    )
+
+    override fun lastActiveUserId(): String? =
+        prefs.getString(KEY_LAST_ACTIVE_USER_ID, null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    override fun setLastActiveUserId(userId: String?) {
+        val clean = userId?.trim()?.takeIf { it.isNotEmpty() }
+        prefs.edit {
+            if (clean == null) {
+                remove(KEY_LAST_ACTIVE_USER_ID)
+            } else {
+                putString(KEY_LAST_ACTIVE_USER_ID, clean)
+            }
+        }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "learnhub_account_scope"
+        private const val KEY_LAST_ACTIVE_USER_ID = "last_active_user_id"
     }
 }

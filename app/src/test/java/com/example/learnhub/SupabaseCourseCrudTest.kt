@@ -793,6 +793,52 @@ class SupabaseCourseCrudTest {
     }
 
     @Test
+    fun syncCoursesToRoom_skipsExcludedCourseIdsWithoutStoppingPagination() = runBlocking {
+        val remote = FakeCourseRemoteDataSource()
+        remote.courses[courseUuid1] = SupabaseCourse(
+            id = courseUuid1,
+            title = "Server Overwrite Attempt",
+            instructor = "Inst 1",
+            description = "Desc 1",
+            duration = "4 Weeks",
+            category = "Cat"
+        )
+        remote.courses[courseUuid2] = SupabaseCourse(
+            id = courseUuid2,
+            title = "Second Course",
+            instructor = "Inst 2",
+            description = "Desc 2",
+            duration = "5 Weeks",
+            category = "Cat"
+        )
+        val dao = FakeCourseDao()
+        dao.insertCourse(
+            CourseEntity(
+                id = courseUuid1,
+                title = "Local Unsynced Edit",
+                instructor = "Inst 1",
+                description = "Desc 1",
+                duration = "4 Weeks",
+                category = "Cat",
+                syncSource = SupabaseCourseRepository.SYNC_SOURCE_SUPABASE
+            )
+        )
+
+        val repo = SupabaseCourseRepository(remoteDataSource = remote)
+        val result = repo.syncCoursesToRoom(
+            courseDao = dao,
+            pageSize = 1,
+            excludedCourseIds = setOf(courseUuid1)
+        )
+
+        assertTrue(result.isComplete)
+        assertEquals(2, result.pagesFetched)
+        assertEquals(1, result.syncedCoursesCount)
+        assertEquals("Local Unsynced Edit", dao.getCourseByIdOnce(courseUuid1)?.title)
+        assertEquals("Second Course", dao.getCourseByIdOnce(courseUuid2)?.title)
+    }
+
+    @Test
     fun archiveAndRestore_respectsSchemaSupportAndUpdatesRoomWhenSupported() = runBlocking {
         // Default unverified backend schema: archive/restore reports UnsupportedOperation safely
         val unsupportedRemote = FakeCourseRemoteDataSource(supportsCloudArchiving = false)

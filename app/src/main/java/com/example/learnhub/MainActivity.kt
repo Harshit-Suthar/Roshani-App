@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -43,6 +44,7 @@ import com.example.learnhub.admin.data.Phase4ServiceLocator
 import com.example.learnhub.admin.ui.AdminWorkspaceScreen
 import com.example.learnhub.admin.ui.AdminWorkspaceViewModel
 import com.example.learnhub.data.phase3.LessonEntity
+import com.example.learnhub.data.phase3.PostgrestLmsRemoteDataSource
 import com.example.learnhub.faculty.ui.FacultyWorkspaceScreen
 import com.example.learnhub.faculty.ui.FacultyWorkspaceViewModel
 import com.example.learnhub.lms.AnnouncementRepository
@@ -55,6 +57,10 @@ import com.example.learnhub.lms.LearningDashboardRepository
 import com.example.learnhub.lms.LmsAuthorization
 import com.example.learnhub.lms.LmsResult
 import com.example.learnhub.lms.QuizRepository
+import com.example.learnhub.sync.SyncEntityType
+import com.example.learnhub.sync.SyncOpStatus
+import com.example.learnhub.sync.SyncOperationEntity
+import com.example.learnhub.sync.SyncPayloadSanitizer
 import com.example.learnhub.sync.SyncServiceLocator
 import com.example.learnhub.ui.lms.AssignmentsScreen
 import com.example.learnhub.ui.lms.CurriculumManagementScreen
@@ -503,21 +509,23 @@ fun DashboardScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            if (AuthRoles.isStaff(normalizeUserRole(userRole))) {
+                Spacer(modifier = Modifier.height(10.dp))
 
-            OutlinedButton(
-                onClick = onCreateAnnouncement,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, SteelBlue.copy(alpha = 0.55f)),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = SurfaceTint,
-                    contentColor = RoyalNavy
-                )
-            ) {
-                Text("Create Announcement", fontWeight = FontWeight.SemiBold)
+                OutlinedButton(
+                    onClick = onCreateAnnouncement,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, SteelBlue.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = SurfaceTint,
+                        contentColor = RoyalNavy
+                    )
+                ) {
+                    Text("Create Announcement", fontWeight = FontWeight.SemiBold)
+                }
             }
 
             if (AuthRoles.isAdmin(normalizeUserRole(userRole))) {
@@ -930,8 +938,14 @@ fun LearnHubApp(
     val lmsEnrollmentRepository = remember(courseDao, enrollmentDao, syncEngine) {
         EnrollmentRepository(courseDao, enrollmentDao, syncEnqueuer = syncEngine)
     }
-    val quizRepository = remember(courseDao, quizDao, enrollmentDao, syncEngine) {
-        QuizRepository(courseDao, quizDao, enrollmentDao, syncEnqueuer = syncEngine)
+    val quizRepository = remember(courseDao, quizDao, enrollmentDao, syncEngine, databaseOverride) {
+        QuizRepository(
+            courseDao = courseDao,
+            quizDao = quizDao,
+            enrollmentDao = enrollmentDao,
+            remoteDataSource = if (databaseOverride == null) PostgrestLmsRemoteDataSource() else null,
+            syncEnqueuer = syncEngine
+        )
     }
     val assignmentRepository = remember(courseDao, assignmentDao, enrollmentDao, syncEngine) {
         AssignmentRepository(courseDao, assignmentDao, enrollmentDao, syncEngine)
@@ -1029,6 +1043,12 @@ fun LearnHubApp(
         mutableStateOf<String?>(null)
     }
     var reconciliationStatusMessage by remember {
+        mutableStateOf<String?>(null)
+    }
+    var resolvingCourseIds by remember {
+        mutableStateOf<Set<String>>(emptySet())
+    }
+    var conflictStatusMessage by remember {
         mutableStateOf<String?>(null)
     }
 
@@ -1144,12 +1164,19 @@ fun LearnHubApp(
             }
         }
 
-        // Non-destructively sync paginated cloud courses into Room; offline failures keep cached courses
-        if (syncCloudOnLaunch) {
-            val launchSyncResult = SupabaseCourseRepository().syncCoursesToRoom(courseDao)
+        // Non-destructively sync paginated cloud courses into Room only when authenticated;
+        // preserve courses with unresolved local edits/conflicts and never leak raw HTTP URLs/headers.
+        if (syncCloudOnLaunch && currentSupabaseUserId.isNotBlank()) {
+            val excludedCourseIds = database.syncOperationDao()
+                .getUnresolvedEntityIds(currentSupabaseUserId, SyncEntityType.COURSE)
+                .toSet()
+            val launchSyncResult = SupabaseCourseRepository().syncCoursesToRoom(
+                courseDao = courseDao,
+                excludedCourseIds = excludedCourseIds
+            )
             if (!launchSyncResult.isComplete && !launchSyncResult.errorMessage.isNullOrBlank()) {
                 cloudCourseSyncMessage =
-                    "Partial/offline sync (cached courses preserved): ${launchSyncResult.errorMessage}"
+                    "Partial/offline sync (cached courses preserved): ${SyncPayloadSanitizer.sanitizeErrorMessage(launchSyncResult.errorMessage)}"
             }
         }
     }
@@ -1165,9 +1192,12 @@ fun LearnHubApp(
                 activeUserId = currentSupabaseUserId,
                 activeEmail = normalizedUserEmail
             )
-            if (!pullResult.isComplete && !pullResult.errorMessage.isNullOrBlank()) {
-                cloudCourseSyncMessage =
-                    "Offline/partial sync (local changes preserved): ${pullResult.errorMessage}"
+            cloudCourseSyncMessage = if (pullResult.isComplete) {
+                null
+            } else if (!pullResult.errorMessage.isNullOrBlank()) {
+                "Offline/partial sync (local changes preserved): ${SyncPayloadSanitizer.sanitizeErrorMessage(pullResult.errorMessage)}"
+            } else {
+                cloudCourseSyncMessage
             }
         }
     }
@@ -1192,8 +1222,12 @@ fun LearnHubApp(
         legacyUnresolvedDao.getAllUnresolvedLessonProgress()
     }
 
-    val announcementsFlow = remember(announcementDao) {
-        announcementDao.getAllAnnouncements()
+    val announcementsFlow = remember(announcementDao, currentSupabaseUserId) {
+        if (currentSupabaseUserId.isBlank()) {
+            flowOf(emptyList())
+        } else {
+            announcementDao.getAllAnnouncements()
+        }
     }
 
     val activeCoursesFlow = remember(courseDao) {
@@ -1308,18 +1342,53 @@ fun LearnHubApp(
             allUnresolvedLessonProgress.count { it.resolutionStatus == "PENDING" }
     }
 
-    val announcements by announcementsFlow
+    val rawAnnouncements by announcementsFlow
         .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main)
-
-    val unreadAnnouncementCount = remember(announcements) {
-        announcements.count { !it.isRead }
-    }
 
     val scope = rememberCoroutineScope()
 
     // Extract course IDs from the user's actual enrollments
     val enrolledCourseIds = remember(userEnrollments) {
         userEnrollments.map { it.courseId }.toSet()
+    }
+
+    val managedCourseIds = remember(allCoursesForManagement, userProfile?.role, currentSupabaseUserId, normalizedUserEmail) {
+        allCoursesForManagement.filter {
+            LmsAuthorization.canManageCourse(
+                actorRole = userProfile?.role,
+                actorUserId = currentSupabaseUserId.ifBlank { null },
+                actorEmail = normalizedUserEmail.ifBlank { null },
+                course = it
+            )
+        }.map { it.id }.toSet()
+    }
+
+    // Fail closed for account-scoped SYNCED announcements when identity or role is unresolved
+    val announcements = remember(
+        rawAnnouncements,
+        currentSupabaseUserId,
+        isProfileResolved,
+        userProfile?.role,
+        enrolledCourseIds,
+        managedCourseIds
+    ) {
+        if (currentSupabaseUserId.isBlank() || !isProfileResolved) {
+            emptyList()
+        } else {
+            rawAnnouncements.filter { a ->
+                LmsAuthorization.canViewAnnouncement(
+                    actorRole = userProfile?.role,
+                    actorUserId = currentSupabaseUserId,
+                    enrolledCourseIds = enrolledCourseIds,
+                    managedCourseIds = managedCourseIds,
+                    announcement = a
+                )
+            }
+        }
+    }
+
+    val unreadAnnouncementCount = remember(announcements) {
+        announcements.count { !it.isRead }
     }
 
     // Build the My Learning list using the user's enrollments
@@ -1374,6 +1443,25 @@ fun LearnHubApp(
     }
     val dashboardSummary by dashboardSummaryFlow
         .collectAsStateWithLifecycle(initialValue = null, context = Dispatchers.Main)
+
+    val courseConflictsFlow = remember(database, currentSupabaseUserId) {
+        if (currentSupabaseUserId.isBlank()) {
+            flowOf(emptyMap<String, SyncOperationEntity>())
+        } else {
+            database.syncOperationDao().observeAllForOwner(currentSupabaseUserId).map { ops ->
+                ops.filter { it.entityType == SyncEntityType.COURSE && it.status == SyncOpStatus.CONFLICT }
+                    .groupBy { it.entityId }
+                    .mapValues { (_, group) -> group.maxBy { it.updatedAt } }
+            }
+        }
+    }
+    val courseConflicts by courseConflictsFlow
+        .collectAsStateWithLifecycle(initialValue = emptyMap(), context = Dispatchers.Main)
+
+    val backDestination = resolveBackDestination(currentScreen, phase3ReturnScreen)
+    BackHandler(enabled = backDestination != null) {
+        currentScreen = backDestination ?: return@BackHandler
+    }
 
     when (currentScreen) {
 
@@ -1714,6 +1802,14 @@ fun LearnHubApp(
                         } finally {
                             // Cancel pending background sync immediately while preserving User's isolated queue in Room
                             syncEngine.onUserSignedOut()
+                            // Clear account-agnostic server caches and synced announcements to prevent cross-account leakage
+                            try {
+                                syncEngine.clearAccountScopedCachesOnSignOut()
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Exception) {
+                                // Best-effort cache clear must never block sign-out UI transition
+                            }
                             // Clear all local session and transient UI/authorization state regardless of network result
                             csrfStateManager.clearPending()
                             currentSupabaseUserId = ""
@@ -1734,6 +1830,8 @@ fun LearnHubApp(
                             reconciliationStatusMessage = null
                             cloudCourseSyncMessage = null
                             isCloudCoursesSyncing = false
+                            resolvingCourseIds = emptySet()
+                            conflictStatusMessage = null
                             currentScreen = "login"
                         }
                     }
@@ -1759,14 +1857,14 @@ fun LearnHubApp(
                                     cloudCourseSyncMessage = if (pullResult.isComplete) {
                                         "Synced ${pullResult.coursesSynced} course(s), pushed ${pushResult.succeeded} pending change(s)."
                                     } else {
-                                        "Partial/offline sync (cached data preserved): ${pullResult.errorMessage}"
+                                        "Partial/offline sync (cached data preserved): ${SyncPayloadSanitizer.sanitizeErrorMessage(pullResult.errorMessage)}"
                                     }
                                 } else {
                                     val result = SupabaseCourseRepository().syncCoursesToRoom(courseDao)
                                     cloudCourseSyncMessage = if (result.isComplete) {
                                         "Synced ${result.syncedCoursesCount} courses across ${result.pagesFetched} page(s)."
                                     } else {
-                                        "Partial/offline sync (cached courses preserved): ${result.errorMessage}"
+                                        "Partial/offline sync (cached courses preserved): ${SyncPayloadSanitizer.sanitizeErrorMessage(result.errorMessage)}"
                                     }
                                 }
                             } finally {
@@ -1826,6 +1924,11 @@ fun LearnHubApp(
                                         Toast.makeText(context, "Enrollment request submitted for approval.", Toast.LENGTH_LONG).show()
                                     } else {
                                         currentScreen = "learning"
+                                        if (currentSupabaseUserId.isNotBlank() && normalizedUserEmail.isNotBlank()) {
+                                            scope.launch {
+                                                syncEngine.pullCloudStateForUser(currentSupabaseUserId, normalizedUserEmail)
+                                            }
+                                        }
                                     }
                                 }
                                 is LmsResult.Failure -> {
@@ -1866,6 +1969,11 @@ fun LearnHubApp(
         }
 
         "lessons" -> {
+            LaunchedEffect(selectedCourseId, currentSupabaseUserId) {
+                if (selectedCourseId.isNotBlank() && currentSupabaseUserId.isNotBlank()) {
+                    syncEngine.pullCourseContent(selectedCourseId, currentSupabaseUserId)
+                }
+            }
             val activeCourseEntity = allCoursesForManagement.firstOrNull { it.id == selectedCourseId }
             val dbSections by remember(curriculumRepository, selectedCourseId) {
                 if (selectedCourseId.isBlank()) flowOf(emptyList())
@@ -1927,6 +2035,7 @@ fun LearnHubApp(
                         phase3ReturnScreen = "lessons"
                         currentScreen = "assignments"
                     },
+                    secondaryActionLabel = "Assignments",
                     onBack = {
                         currentScreen = "details"
                     }
@@ -2436,6 +2545,63 @@ fun LearnHubApp(
                         selectedManagedCourse = course
                         phase3ReturnScreen = "courseManagement"
                         currentScreen = "enrollmentManagement"
+                    },
+
+                    courseConflicts = courseConflicts,
+                    resolvingCourseIds = resolvingCourseIds,
+                    conflictStatusMessage = conflictStatusMessage,
+                    onUseServerVersion = { op ->
+                        val uid = currentSupabaseUserId.trim()
+                        if (uid.isNotEmpty() && uid == op.ownerUserId && AuthRoles.canManageCourses(normalizeUserRole(userProfile?.role))) {
+                            resolvingCourseIds = resolvingCourseIds + op.entityId
+                            conflictStatusMessage = null
+                            scope.launch {
+                                try {
+                                    val resolved = syncEngine.resolveConflictUseServer(op.id, uid)
+                                    conflictStatusMessage = if (resolved) {
+                                        "Applied server version for course."
+                                    } else {
+                                        "Unable to apply server version. Please try again."
+                                    }
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (e: Exception) {
+                                    conflictStatusMessage = "Failed to apply server version: ${SyncPayloadSanitizer.sanitizeErrorMessage(e.message)}"
+                                } finally {
+                                    resolvingCourseIds = resolvingCourseIds - op.entityId
+                                }
+                            }
+                        }
+                    },
+                    onRetryLocalVersion = { op ->
+                        val uid = currentSupabaseUserId.trim()
+                        if (uid.isNotEmpty() && uid == op.ownerUserId && AuthRoles.canManageCourses(normalizeUserRole(userProfile?.role))) {
+                            resolvingCourseIds = resolvingCourseIds + op.entityId
+                            conflictStatusMessage = null
+                            scope.launch {
+                                try {
+                                    val reset = syncEngine.resolveConflictRetryLocal(op.id, uid)
+                                    if (!reset) {
+                                        conflictStatusMessage = "Unable to queue local version for retry."
+                                    } else {
+                                        val run = syncEngine.processPendingOperations(expectedOwnerUserId = uid)
+                                        conflictStatusMessage = when {
+                                            run.conflicted > 0 -> "Conflict persisted: server version changed again."
+                                            run.failedPermanent > 0 -> "Retry failed permanently. Review sync status."
+                                            run.succeeded > 0 -> "Local version synced to server."
+                                            run.retried > 0 -> "Local version queued for retry when online."
+                                            else -> "Local version queued for sync."
+                                        }
+                                    }
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (e: Exception) {
+                                    conflictStatusMessage = "Failed to retry local version: ${SyncPayloadSanitizer.sanitizeErrorMessage(e.message)}"
+                                } finally {
+                                    resolvingCourseIds = resolvingCourseIds - op.entityId
+                                }
+                            }
+                        }
                     },
 
                     onBack = {
@@ -3679,7 +3845,8 @@ fun LessonCatalogueScreen(
     onLessonSelected: (Lesson) -> Unit,
     onOpenQuiz: () -> Unit,
     onOpenQuizHistory: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    secondaryActionLabel: String = "Quiz History"
 ) {
     val totalLessons = chapters.sumOf { it.lessons.size }
     val progress = if (totalLessons > 0) {
@@ -3743,7 +3910,7 @@ fun LessonCatalogueScreen(
                     contentColor = RoyalNavy
                 )
             ) {
-                Text("Quiz History", fontWeight = FontWeight.SemiBold)
+                Text(secondaryActionLabel, fontWeight = FontWeight.SemiBold)
             }
         }
 
@@ -3945,6 +4112,36 @@ fun VideoLessonScreen(
 }
 
 internal fun normalizeEmail(email: String): String = email.trim().lowercase()
+
+internal fun resolveBackDestination(
+    currentScreen: String,
+    phase3ReturnScreen: String = "courseManagement"
+): String? = when (currentScreen) {
+    "login", "dashboard" -> null
+    "otpVerification", "register" -> "login"
+    "catalogue",
+    "learning",
+    "profile",
+    "notifications",
+    "userManagement",
+    "courseManagement",
+    "lmsAnnouncements",
+    "legacyReconciliation",
+    "adminWorkspace",
+    "facultyWorkspace" -> "dashboard"
+    "createAnnouncement" -> "notifications"
+    "details" -> "catalogue"
+    "lessons" -> "details"
+    "video", "quiz", "quizHistory" -> "lessons"
+    "quizResult" -> "dashboard"
+    "curriculumManagement" -> "courseManagement"
+    "enhancedLessonViewer",
+    "quizManagement",
+    "dynamicQuiz",
+    "assignments",
+    "enrollmentManagement" -> phase3ReturnScreen.takeIf { it.isNotBlank() && it != currentScreen } ?: "dashboard"
+    else -> null
+}
 
 internal fun normalizeUserRole(rawRole: String?): String {
     return when (rawRole?.trim()?.lowercase()) {

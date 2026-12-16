@@ -12,9 +12,12 @@ import com.example.learnhub.data.phase3.AssignmentEntity
 import com.example.learnhub.data.phase3.AssignmentSubmissionEntity
 import com.example.learnhub.data.phase3.CourseSectionEntity
 import com.example.learnhub.data.phase3.LessonEntity
+import com.example.learnhub.data.phase3.LessonResourceEntity
 import com.example.learnhub.data.phase3.LmsRemoteDataSource
 import com.example.learnhub.data.phase3.QuizAttemptEntity
 import com.example.learnhub.data.phase3.QuizEntity
+import com.example.learnhub.data.phase3.QuizOptionEntity
+import com.example.learnhub.data.phase3.QuizQuestionEntity
 import com.example.learnhub.lms.SupabaseAnnouncementDto
 import com.example.learnhub.lms.SupabaseAnnouncementWriteDto
 import com.example.learnhub.lms.SupabaseAssignmentDto
@@ -23,12 +26,15 @@ import com.example.learnhub.lms.SupabaseCourseSectionDto
 import com.example.learnhub.lms.SupabaseCourseSectionWriteDto
 import com.example.learnhub.lms.SupabaseLessonDto
 import com.example.learnhub.lms.SupabaseLessonProgressDto
+import com.example.learnhub.lms.SupabaseLessonResourceDto
 import com.example.learnhub.lms.SupabaseLessonResourceWriteDto
 import com.example.learnhub.lms.SupabaseLessonWriteDto
 import com.example.learnhub.lms.SupabaseQuizDto
 import com.example.learnhub.lms.SupabaseQuizOptionWriteDto
 import com.example.learnhub.lms.SupabaseQuizQuestionWriteDto
 import com.example.learnhub.lms.SupabaseQuizWriteDto
+import com.example.learnhub.lms.SupabaseStudentQuizOptionDto
+import com.example.learnhub.lms.SupabaseStudentQuizQuestionDto
 import com.example.learnhub.lms.SupabaseSubmissionInsertDto
 import com.example.learnhub.lms.SupabaseSubmissionUpdateDto
 import com.example.learnhub.lms.SyncStatus
@@ -55,6 +61,22 @@ interface SyncScheduler {
     fun scheduleImmediate()
     fun schedulePeriodic()
     fun cancelAll()
+}
+
+interface AccountScopeStore {
+    fun lastActiveUserId(): String?
+    fun setLastActiveUserId(userId: String?)
+}
+
+class InMemoryAccountScopeStore : AccountScopeStore {
+    @Volatile
+    private var lastUserId: String? = null
+
+    override fun lastActiveUserId(): String? = lastUserId
+
+    override fun setLastActiveUserId(userId: String?) {
+        lastUserId = userId?.trim()?.takeIf { it.isNotEmpty() }
+    }
 }
 
 data class SyncRunResult(
@@ -86,7 +108,8 @@ class SyncEngine(
     private val sessionProvider: SyncSessionProvider,
     private val scheduler: SyncScheduler? = null,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
-    private val json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = true },
+    private val accountScopeStore: AccountScopeStore = InMemoryAccountScopeStore()
 ) : LmsSyncEnqueuer {
     private val mutex = Mutex()
     private val syncDao get() = database.syncOperationDao()
@@ -450,16 +473,21 @@ class SyncEngine(
     override suspend fun enqueueAssignmentSubmission(
         ownerUserId: String,
         ownerEmail: String,
-        payload: AssignmentSubmissionSyncPayload
+        payload: AssignmentSubmissionSyncPayload,
+        isCreate: Boolean
     ): SyncOperationEntity = enqueueOperation(
         ownerUserId = ownerUserId,
         ownerEmail = ownerEmail,
         entityType = SyncEntityType.ASSIGNMENT_SUBMISSION,
         entityId = payload.localSubmissionId,
-        operationType = SyncOpType.CREATE,
+        operationType = if (isCreate) SyncOpType.CREATE else SyncOpType.UPDATE,
         payloadJson = json.encodeToString(payload),
-        idempotencyKey = "submission:${payload.clientRequestId}",
-        allowCoalesce = false
+        idempotencyKey = if (isCreate) {
+            "submission:${payload.clientRequestId}"
+        } else {
+            "submission_update:${payload.localSubmissionId}:${UUID.randomUUID()}"
+        },
+        allowCoalesce = true
     )
 
     override suspend fun enqueueGradeSubmission(
@@ -510,10 +538,18 @@ class SyncEngine(
 
     /** Called after login / session restore. Re-schedules background sync strictly for active user. */
     suspend fun onUserSignedIn(userId: String) = withContext(Dispatchers.IO) {
-        if (userId.isBlank()) return@withContext
-        syncDao.recoverStuckProcessing(userId, clockMs())
+        val cleanUid = userId.trim()
+        if (cleanUid.isEmpty()) return@withContext
+        val previousUid = accountScopeStore.lastActiveUserId()?.trim()?.takeIf { it.isNotEmpty() }
+        if (previousUid != null && previousUid != cleanUid) {
+            // Switching accounts without an explicit logout must still wipe account-agnostic caches
+            // and synced announcements while preserving each user's isolated sync_operations queue.
+            clearAccountScopedCachesOnSignOut()
+        }
+        accountScopeStore.setLastActiveUserId(cleanUid)
+        syncDao.recoverStuckProcessing(cleanUid, clockMs())
         scheduler?.schedulePeriodic()
-        if (syncDao.countRunnableForOwner(userId) > 0) {
+        if (syncDao.countRunnableForOwner(cleanUid) > 0) {
             scheduler?.scheduleImmediate()
         }
     }
@@ -524,6 +560,16 @@ class SyncEngine(
      */
     fun onUserSignedOut() {
         scheduler?.cancelAll()
+    }
+
+    /**
+     * Clears server-only caches and synced announcement rows that are not scoped by userEmail
+     * to prevent cross-account cache leakage on logout, while preserving queued sync operations
+     * and any unsynced local records.
+     */
+    suspend fun clearAccountScopedCachesOnSignOut() = withContext(Dispatchers.IO) {
+        database.phase4CacheDao().clearAllCaches()
+        database.announcementDao().deleteSyncedAnnouncements()
     }
 
     suspend fun processPendingOperations(
@@ -1107,10 +1153,11 @@ class SyncEngine(
                         clientRequestId = payload.clientRequestId
                     )
                 )
-                // Save server-assigned submission record cleanly
+                // Atomically replace provisional local submission ID with server-assigned ID
                 val submittedMs = ConflictResolver.parseIsoToEpochMs(saved.submittedAt) ?: clockMs()
-                database.assignmentDao().upsertSubmission(
-                    AssignmentSubmissionEntity(
+                database.assignmentDao().replaceLocalSubmissionWithServer(
+                    localSubmissionId = payload.localSubmissionId,
+                    serverSubmission = AssignmentSubmissionEntity(
                         id = saved.id,
                         assignmentId = saved.assignmentId,
                         courseId = saved.courseId,
@@ -1247,7 +1294,11 @@ class SyncEngine(
             // 2. Enrollments (server authoritative for approval/rejection)
             val unresolvedEnrollIds = syncDao.getUnresolvedEntityIds(activeUserId, SyncEntityType.ENROLLMENT).toSet()
             var enrollmentsSynced = 0
+            val enrolledCourseIds = linkedSetOf<String>()
             for (remote in lmsRemote.fetchMyEnrollments(activeUserId)) {
+                if (remote.courseId.isNotBlank()) {
+                    enrolledCourseIds.add(remote.courseId)
+                }
                 if (remote.courseId in unresolvedEnrollIds) continue
                 val existing = database.enrollmentDao().getEnrollmentOnce(cleanEmail, remote.courseId)
                 val enrolledMs = ConflictResolver.parseIsoToEpochMs(remote.enrolledAt) ?: clockMs()
@@ -1274,6 +1325,12 @@ class SyncEngine(
                     database.enrollmentDao().updateEnrollmentProgressV13(cleanEmail, remote.courseId, entity.progress, updatedMs, SyncStatus.SYNCED)
                 }
                 enrollmentsSynced++
+            }
+
+            // 2b. Pull course content (sections, lessons, resources, quizzes, student-safe questions/options, assignments)
+            // for each enrolled course so cloud LMS modules render instead of legacy fallbacks.
+            for (courseId in enrolledCourseIds) {
+                pullCourseContent(courseId = courseId, activeUserId = activeUserId)
             }
 
             // 3. Lesson progress (monotonic merge across devices; preserve unresolved local syncStatus)
@@ -1440,6 +1497,116 @@ class SyncEngine(
         }
     }
 
+    /**
+     * Pulls curriculum (sections, lessons, resources), quizzes (with student-safe questions/options),
+     * and assignments for a single course into Room while strictly preserving unresolved local edits.
+     */
+    suspend fun pullCourseContent(
+        courseId: String,
+        activeUserId: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (courseId.isBlank() || activeUserId.isBlank()) return@withContext false
+        if (!sessionProvider.isAuthenticated() || sessionProvider.currentUserId() != activeUserId) {
+            return@withContext false
+        }
+        try {
+            // Ensure course exists locally before inserting FK-bound child records
+            if (database.courseDao().getCourseByIdOnce(courseId) == null) {
+                courseRemote.getCourseById(courseId)?.let {
+                    database.courseDao().upsertCloudCourses(listOf(it.toCourseEntity()))
+                } ?: return@withContext false
+            }
+
+            // Sections
+            val unresolvedSectionIds = syncDao.getUnresolvedEntityIds(activeUserId, SyncEntityType.COURSE_SECTION).toSet()
+            val remoteSections = lmsRemote.fetchSections(courseId)
+            val sectionEntities = remoteSections
+                .filter { it.id.isNotBlank() && it.id !in unresolvedSectionIds }
+                .map { it.toEntity(SyncStatus.SYNCED) }
+            if (sectionEntities.isNotEmpty()) {
+                database.courseSectionDao().upsertSections(sectionEntities)
+            }
+            val validSectionIds = database.courseSectionDao().getSectionsForCourseOnce(courseId).map { it.id }.toSet()
+
+            // Lessons
+            val unresolvedLessonIds = syncDao.getUnresolvedEntityIds(activeUserId, SyncEntityType.LESSON).toSet()
+            val remoteLessons = lmsRemote.fetchLessons(courseId)
+            val lessonEntities = remoteLessons
+                .filter { it.id.isNotBlank() && it.id !in unresolvedLessonIds && it.sectionId in validSectionIds }
+                .map { it.toEntity(SyncStatus.SYNCED) }
+            if (lessonEntities.isNotEmpty()) {
+                database.lessonDao().upsertLessons(lessonEntities)
+            }
+            val validLessonIds = database.lessonDao().getOrderedLessonsForCourseOnce(courseId).map { it.id }.toSet()
+
+            // Lesson Resources
+            val unresolvedResourceIds = syncDao.getUnresolvedEntityIds(activeUserId, SyncEntityType.LESSON_RESOURCE).toSet()
+            val resourceEntities = lmsRemote.fetchResources(courseId)
+                .filter { it.id.isNotBlank() && it.id !in unresolvedResourceIds && it.lessonId in validLessonIds }
+                .map { it.toEntity(SyncStatus.SYNCED) }
+            if (resourceEntities.isNotEmpty()) {
+                database.lessonResourceDao().upsertResources(resourceEntities)
+            }
+
+            // Quizzes + student-safe questions & options (isCorrect intentionally null)
+            val unresolvedQuizIds = syncDao.getUnresolvedEntityIds(activeUserId, SyncEntityType.QUIZ).toSet()
+            val unresolvedQuestionIds = syncDao.getUnresolvedEntityIds(activeUserId, SyncEntityType.QUIZ_QUESTION).toSet()
+            val unresolvedOptionIds = syncDao.getUnresolvedEntityIds(activeUserId, SyncEntityType.QUIZ_OPTION).toSet()
+            val remoteQuizzes = lmsRemote.fetchQuizzes(courseId)
+            val quizEntities = remoteQuizzes
+                .filter { it.id.isNotBlank() && it.id !in unresolvedQuizIds }
+                .map { dto ->
+                    val safeLessonId = dto.lessonId?.takeIf { it in validLessonIds }
+                    dto.copy(lessonId = safeLessonId).toEntity(SyncStatus.SYNCED)
+                }
+            if (quizEntities.isNotEmpty()) {
+                database.quizDao().upsertQuizzes(quizEntities)
+            }
+            for (quiz in remoteQuizzes) {
+                if (quiz.id.isBlank()) continue
+                val remoteQuestions = lmsRemote.fetchStudentQuestions(quiz.id)
+                val questionEntities = remoteQuestions
+                    .filter { it.id.isNotBlank() && it.id !in unresolvedQuestionIds }
+                    .map { it.toEntity(SyncStatus.SYNCED) }
+                if (questionEntities.isNotEmpty()) {
+                    database.quizDao().upsertQuestions(questionEntities)
+                }
+                val validQuestionIds = database.quizDao().getQuestionsForQuizOnce(quiz.id).map { it.id }.toSet()
+                val queryQuestionIds = remoteQuestions.map { it.id }.filter { it.isNotBlank() && it in validQuestionIds }
+                if (queryQuestionIds.isNotEmpty()) {
+                    val optionEntities = lmsRemote.fetchStudentOptions(queryQuestionIds)
+                        .filter {
+                            it.id.isNotBlank() &&
+                                it.id !in unresolvedOptionIds &&
+                                it.questionId !in unresolvedQuestionIds &&
+                                it.questionId in validQuestionIds
+                        }
+                        .map { it.toEntity() }
+                    if (optionEntities.isNotEmpty()) {
+                        database.quizDao().upsertOptions(optionEntities)
+                    }
+                }
+            }
+
+            // Assignments
+            val unresolvedAssignmentIds = syncDao.getUnresolvedEntityIds(activeUserId, SyncEntityType.ASSIGNMENT).toSet()
+            val assignmentEntities = lmsRemote.fetchAssignments(courseId)
+                .filter { it.id.isNotBlank() && it.id !in unresolvedAssignmentIds }
+                .map { dto ->
+                    val safeLessonId = dto.lessonId?.takeIf { it in validLessonIds }
+                    dto.copy(lessonId = safeLessonId).toEntity(SyncStatus.SYNCED)
+                }
+            if (assignmentEntities.isNotEmpty()) {
+                database.assignmentDao().upsertAssignments(assignmentEntities)
+            }
+            true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     /** Resolves a CONFLICT by applying the preserved server snapshot locally and marking op SYNCED. */
     suspend fun resolveConflictUseServer(opId: String, ownerUserId: String): Boolean = withContext(Dispatchers.IO) {
         val op = syncDao.getByIdOnce(opId) ?: return@withContext false
@@ -1562,6 +1729,43 @@ class SyncEngine(
         createdAt = ConflictResolver.parseIsoToEpochMs(createdAt) ?: 0L,
         updatedAt = ConflictResolver.parseIsoToEpochMs(updatedAt) ?: 0L,
         syncStatus = syncStatus
+    )
+
+    private fun SupabaseLessonResourceDto.toEntity(syncStatus: String) = LessonResourceEntity(
+        id = id,
+        lessonId = lessonId,
+        courseId = courseId,
+        title = title,
+        resourceType = resourceType,
+        url = url,
+        mimeType = mimeType,
+        sortOrder = sortOrder,
+        createdAt = clockMs(),
+        updatedAt = clockMs(),
+        syncStatus = syncStatus
+    )
+
+    private fun SupabaseStudentQuizQuestionDto.toEntity(syncStatus: String) = QuizQuestionEntity(
+        id = id,
+        quizId = quizId,
+        courseId = courseId,
+        questionText = questionText,
+        questionType = questionType,
+        explanation = "",
+        points = points,
+        sortOrder = sortOrder,
+        createdAt = clockMs(),
+        updatedAt = clockMs(),
+        syncStatus = syncStatus
+    )
+
+    private fun SupabaseStudentQuizOptionDto.toEntity() = QuizOptionEntity(
+        id = id,
+        questionId = questionId,
+        courseId = courseId,
+        optionText = optionText,
+        isCorrect = null,
+        sortOrder = sortOrder
     )
 
     private fun SupabaseAssignmentDto.toEntity(syncStatus: String) = AssignmentEntity(

@@ -159,7 +159,8 @@ class QuizRunnerViewModel(
                     userId = userId,
                     userRole = userRole,
                     quizId = quiz.id,
-                    selectedOptionByQuestionId = _uiState.value.selectedOptionByQuestionId
+                    selectedOptionByQuestionId = _uiState.value.selectedOptionByQuestionId,
+                    preferServerGrading = true
                 )
             ) {
                 is LmsResult.Success -> _uiState.update {
