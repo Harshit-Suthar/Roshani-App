@@ -1165,9 +1165,15 @@ fun LearnHubApp(
         }
 
         // Non-destructively sync paginated cloud courses into Room only when authenticated;
-        // offline failures keep cached courses and never leak raw HTTP URLs/headers.
+        // preserve courses with unresolved local edits/conflicts and never leak raw HTTP URLs/headers.
         if (syncCloudOnLaunch && currentSupabaseUserId.isNotBlank()) {
-            val launchSyncResult = SupabaseCourseRepository().syncCoursesToRoom(courseDao)
+            val excludedCourseIds = database.syncOperationDao()
+                .getUnresolvedEntityIds(currentSupabaseUserId, SyncEntityType.COURSE)
+                .toSet()
+            val launchSyncResult = SupabaseCourseRepository().syncCoursesToRoom(
+                courseDao = courseDao,
+                excludedCourseIds = excludedCourseIds
+            )
             if (!launchSyncResult.isComplete && !launchSyncResult.errorMessage.isNullOrBlank()) {
                 cloudCourseSyncMessage =
                     "Partial/offline sync (cached courses preserved): ${SyncPayloadSanitizer.sanitizeErrorMessage(launchSyncResult.errorMessage)}"

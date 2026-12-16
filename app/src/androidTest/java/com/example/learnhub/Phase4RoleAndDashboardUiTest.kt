@@ -16,19 +16,35 @@ import com.example.learnhub.data.LearnHubDatabase
 import com.example.learnhub.data.UserEntity
 import com.example.learnhub.ui.theme.LearnHubTheme
 import kotlinx.coroutines.runBlocking
-import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.ExternalResource
+import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class Phase4RoleAndDashboardUiTest {
 
-    @get:Rule
     val composeRule = createComposeRule()
 
     private lateinit var database: LearnHubDatabase
+
+    private val databaseRule = object : ExternalResource() {
+        override fun before() {
+            val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+            database = Room.inMemoryDatabaseBuilder(context, LearnHubDatabase::class.java).build()
+        }
+
+        override fun after() {
+            if (::database.isInitialized) {
+                database.close()
+            }
+        }
+    }
+
+    @get:Rule
+    val ruleChain: RuleChain = RuleChain.outerRule(databaseRule).around(composeRule)
 
     private val adminEmail = "phase4_admin@learnhub.com"
     private val facultyEmail = "phase4_faculty@learnhub.com"
@@ -42,9 +58,6 @@ class Phase4RoleAndDashboardUiTest {
 
     @Before
     fun setUp() {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        database = Room.inMemoryDatabaseBuilder(context, LearnHubDatabase::class.java).build()
-
         runBlocking {
             val userDao = database.userDao()
             userDao.insertUser(UserEntity(name = "Phase4 Admin", email = adminEmail, role = "Admin", supabaseUserId = adminId))
@@ -97,11 +110,6 @@ class Phase4RoleAndDashboardUiTest {
                 )
             )
         }
-    }
-
-    @After
-    fun tearDown() {
-        database.close()
     }
 
     @Test
