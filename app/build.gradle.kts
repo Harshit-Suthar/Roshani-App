@@ -83,6 +83,9 @@ val forbiddenStagingKeys = setOf(
 )
 val detectedForbiddenStagingKeys = stagingDotEnvValues.keys.intersect(forbiddenStagingKeys).toList()
 
+val envVersionCode = providers.environmentVariable("VERSION_CODE").orNull?.toIntOrNull() ?: 1
+val envVersionName = providers.environmentVariable("VERSION_NAME").orNull.orEmpty().ifBlank { "1.0.0" }
+
 android {
     namespace = "com.example.learnhub"
     compileSdk {
@@ -93,8 +96,8 @@ android {
         applicationId = "com.example.learnhub"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = envVersionCode
+        versionName = envVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -113,11 +116,31 @@ android {
         )
     }
 
+    signingConfigs {
+        create("release") {
+            val keystoreFile = rootProject.file("release.keystore")
+            if (keystoreFile.exists()) {
+                storeFile = keystoreFile
+                storePassword = providers.environmentVariable("KEYSTORE_PASSWORD").orNull ?: ""
+                keyAlias = providers.environmentVariable("KEY_ALIAS").orNull ?: ""
+                keyPassword = providers.environmentVariable("KEY_PASSWORD").orNull ?: ""
+            }
+        }
+    }
+
     buildTypes {
         release {
-            optimization {
-                enable = true
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            val keystoreFile = rootProject.file("release.keystore")
+            if (keystoreFile.exists() && providers.environmentVariable("KEYSTORE_PASSWORD").orNull != null) {
+                signingConfig = signingConfigs.getByName("release")
+            } else {
+                signingConfig = signingConfigs.getByName("debug")
             }
         }
         create("staging") {
