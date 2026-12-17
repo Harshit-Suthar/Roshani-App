@@ -5,6 +5,7 @@
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+
     <!-- Certificate Pinning & HTTPS Security Configuration for Supabase -->
     <domain-config cleartextTrafficPermitted="false">
         <domain includeSubdomains="true">supabase.co</domain>
@@ -12,12 +13,15 @@
             <certificates src="system" />
         </trust-anchors>
         <pin-set expiration="2027-12-31">
-            <!-- Primary SHA-256 certificate pin for Supabase root CA -->
-            <pin digest="SHA-256">r/mRqG64zx5gB17N1g106f5Wbd+gndtY3x144GggVR0=</pin>
-            <!-- Backup SHA-256 certificate pin for rotation readiness -->
-            <pin digest="SHA-256">YLh1dUR9y6Kja30ad6n1LHmGnnzEb6y4nB0w/11UqgU=</pin>
+            <!-- Leaf Certificate Pin (CN=supabase.co) -->
+            <pin digest="SHA-256">eYsgD0cQvMPH6V/BBN8Yn+7WVAip8l19U5N3gJW16Ok=</pin>
+            <!-- Intermediate CA Pin (CN=WE1, Google Trust Services) -->
+            <pin digest="SHA-256">H7AMYAvicN2+UcFPBz3kJXCDmGrTItZh4ujUBK8hoWg=</pin>
+            <!-- Root CA Pin (CN=GlobalSign ECC Root CA - R4) -->
+            <pin digest="SHA-256">+gSmjONa2NEzJGiXHTxfDwn5zcujrfyPHe83jS2p0yk=</pin>
         </pin-set>
     </domain-config>
+
     <!-- Local emulator debugging configuration -->
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">10.0.2.2</domain>
