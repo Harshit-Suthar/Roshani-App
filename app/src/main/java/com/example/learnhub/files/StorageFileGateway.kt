@@ -128,6 +128,56 @@ object UnconfiguredStorageContractConfig : StorageContractConfig {
 }
 
 /**
+ * Production/Staging Supabase Storage contract configuration aligned with
+ * PHASE_C_ANDROID_STORAGE_CONTRACT.md (phase-c-backend-storage).
+ */
+class SupabaseStorageContractConfig(
+    private val supabaseUrlProvider: () -> String = { BuildConfig.SUPABASE_URL.trim().trimEnd('/') }
+) : StorageContractConfig {
+    override val isConfigured: Boolean = true
+    override val courseResourceBucket: String = "course-resources"
+    override val assignmentSubmissionBucket: String = "assignment-submissions"
+
+    override fun buildCourseResourcePath(
+        courseId: String,
+        lessonId: String,
+        fileUuid: String,
+        extension: String
+    ): String? {
+        val cId = courseId.trim().lowercase()
+        val lId = lessonId.trim().lowercase()
+        val fId = fileUuid.trim().lowercase()
+        val ext = extension.trim().lowercase().trimStart('.')
+        if (cId.isEmpty() || lId.isEmpty() || fId.isEmpty() || ext.isEmpty()) return null
+        return "courses/$cId/lessons/$lId/$fId.$ext"
+    }
+
+    override fun buildAssignmentSubmissionPath(
+        courseId: String,
+        assignmentId: String,
+        studentId: String,
+        fileUuid: String,
+        extension: String
+    ): String? {
+        val cId = courseId.trim().lowercase()
+        val aId = assignmentId.trim().lowercase()
+        val sId = studentId.trim().lowercase()
+        val fId = fileUuid.trim().lowercase()
+        val ext = extension.trim().lowercase().trimStart('.')
+        if (cId.isEmpty() || aId.isEmpty() || sId.isEmpty() || fId.isEmpty() || ext.isEmpty()) return null
+        return "courses/$cId/assignments/$aId/students/$sId/$fId.$ext"
+    }
+
+    override fun buildCanonicalObjectUrl(bucket: String, objectPath: String): String? {
+        val baseUrl = supabaseUrlProvider().trim().trimEnd('/')
+        val cleanBucket = bucket.trim()
+        val cleanPath = objectPath.trim().trimStart('/')
+        if (baseUrl.isEmpty() || cleanBucket.isEmpty() || cleanPath.isEmpty()) return null
+        return "$baseUrl/storage/v1/object/authenticated/$cleanBucket/$cleanPath"
+    }
+}
+
+/**
  * Abstraction over binary object storage operations so Room queue, WorkManager,
  * and UI workflows can be thoroughly tested with fakes prior to backend contract wiring.
  */

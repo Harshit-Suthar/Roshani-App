@@ -8,10 +8,10 @@ import com.example.learnhub.data.PostgrestCourseRemoteDataSource
 import com.example.learnhub.data.phase3.PostgrestLmsRemoteDataSource
 import com.example.learnhub.files.FileTransferManager
 import com.example.learnhub.files.FileTransferSchedulerImpl
+import com.example.learnhub.files.HttpStorageFileGateway
 import com.example.learnhub.files.StorageContractConfig
 import com.example.learnhub.files.StorageFileGateway
-import com.example.learnhub.files.UnconfiguredStorageContractConfig
-import com.example.learnhub.files.UnconfiguredStorageFileGateway
+import com.example.learnhub.files.SupabaseStorageContractConfig
 import io.github.jan.supabase.auth.auth
 
 /**
@@ -45,9 +45,11 @@ object SyncServiceLocator {
     @Volatile
     private var _fileTransferManager: FileTransferManager? = null
 
-    val storageContractConfig: StorageContractConfig = UnconfiguredStorageContractConfig
+    val storageContractConfig: StorageContractConfig = SupabaseStorageContractConfig()
 
-    val storageGateway: StorageFileGateway = UnconfiguredStorageFileGateway()
+    val storageGateway: StorageFileGateway by lazy {
+        HttpStorageFileGateway(contractConfig = storageContractConfig)
+    }
 
     val syncEngine: SyncEngine
         get() = _syncEngine ?: synchronized(this) {

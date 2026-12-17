@@ -7,6 +7,7 @@ import com.example.learnhub.files.StorageErrorCode
 import com.example.learnhub.files.StorageFileGateway
 import com.example.learnhub.files.StorageGatewayResult
 import com.example.learnhub.files.StorageUploadRequest
+import com.example.learnhub.files.SupabaseStorageContractConfig
 import com.example.learnhub.files.UnconfiguredStorageContractConfig
 import com.example.learnhub.files.UnconfiguredStorageFileGateway
 import com.example.learnhub.lms.LmsResult
@@ -194,5 +195,45 @@ class PhaseCAndroidFilesUnitTest {
         } finally {
             tempFile.delete()
         }
+    }
+
+    @Test
+    fun supabaseStorageContractConfig_matchesBackendContractPathsAndBuckets() {
+        val config = SupabaseStorageContractConfig(
+            supabaseUrlProvider = { "https://jnkvtexlalmgmgmjnvec.supabase.co" }
+        )
+        assertTrue(config.isConfigured)
+        assertEquals("course-resources", config.courseResourceBucket)
+        assertEquals("assignment-submissions", config.assignmentSubmissionBucket)
+
+        val coursePath = config.buildCourseResourcePath(
+            courseId = "11111111-1111-4111-8111-111111111111",
+            lessonId = "22222222-2222-4222-8222-222222222222",
+            fileUuid = "33333333-3333-4333-8333-333333333333",
+            extension = "PDF"
+        )
+        assertEquals(
+            "courses/11111111-1111-4111-8111-111111111111/lessons/22222222-2222-4222-8222-222222222222/33333333-3333-4333-8333-333333333333.pdf",
+            coursePath
+        )
+
+        val submissionPath = config.buildAssignmentSubmissionPath(
+            courseId = "11111111-1111-4111-8111-111111111111",
+            assignmentId = "44444444-4444-4444-8444-444444444444",
+            studentId = "55555555-5555-4555-8555-555555555555",
+            fileUuid = "66666666-6666-4666-8666-666666666666",
+            extension = ".pdf"
+        )
+        assertEquals(
+            "courses/11111111-1111-4111-8111-111111111111/assignments/44444444-4444-4444-8444-444444444444/students/55555555-5555-4555-8555-555555555555/66666666-6666-4666-8666-666666666666.pdf",
+            submissionPath
+        )
+
+        val canonical = config.buildCanonicalObjectUrl("course-resources", coursePath!!)
+        assertEquals(
+            "https://jnkvtexlalmgmgmjnvec.supabase.co/storage/v1/object/authenticated/course-resources/$coursePath",
+            canonical
+        )
+        assertFalse(canonical!!.contains("?token="))
     }
 }

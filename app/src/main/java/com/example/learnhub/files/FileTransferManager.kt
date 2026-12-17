@@ -426,6 +426,10 @@ class FileTransferManager(
                             resourceType = updated.resourceType,
                             url = updated.url,
                             mimeType = updated.mimeType,
+                            storageBucket = receipt.bucket,
+                            storagePath = receipt.objectPath,
+                            fileName = transfer.originalFileName,
+                            fileSizeBytes = transfer.fileSizeBytes,
                             sortOrder = updated.sortOrder
                         )
                     )
@@ -456,6 +460,10 @@ class FileTransferManager(
                             submissionText = updated.submissionText,
                             attachmentUrl = updated.attachmentUrl,
                             attachmentName = updated.attachmentName,
+                            attachmentBucket = receipt.bucket,
+                            attachmentPath = receipt.objectPath,
+                            attachmentMimeType = transfer.mimeType,
+                            attachmentSizeBytes = transfer.fileSizeBytes,
                             status = updated.status
                         ),
                         isCreate = isCreate

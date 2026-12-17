@@ -706,10 +706,10 @@ private fun LessonResourcesInlineList(
                             TextButton(
                                 onClick = {
                                     scope.launch {
+                                        curriculumRepository.deleteResource(actorRole, actorUserId, actorEmail, courseId, res.id)
                                         if (transfer != null && fileTransferManager != null && !actorUserId.isNullOrBlank()) {
                                             fileTransferManager.cancelOrDeleteTransfer(actorUserId, transfer.id, deleteRemote = true)
                                         }
-                                        curriculumRepository.deleteResource(actorRole, actorUserId, actorEmail, courseId, res.id)
                                         onFeedback("Resource removed.", false)
                                     }
                                 },

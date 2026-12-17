@@ -8,9 +8,11 @@
 
 1. **Storage Abstraction (`app/src/main/java/com/example/learnhub/files/StorageFileGateway.kt`)**
    - `StorageFileGateway`: Interface defining `uploadFile`, `downloadFile`, `deleteFile`, `getAuthorizedDownloadReference`, and `queryUploadState` with `suspend (Float) -> Unit` progress callbacks.
-   - `StorageContractConfig`: Abstraction for verified bucket names, object path builders, and canonical object URL construction.
-   - `UnconfiguredStorageContractConfig` & `UnconfiguredStorageFileGateway`: Active default implementation in `SyncServiceLocator` that fails closed with `StorageErrorCode.CONTRACT_NOT_CONFIGURED` until `PHASE_C_ANDROID_STORAGE_CONTRACT.md` is published.
-   - `HttpStorageFileGateway`: Ktor-based streaming implementation prepared to consume `StorageContractConfig` and authenticated Supabase user JWT tokens without embedding any privileged credentials.
+   - `StorageContractConfig` & `SupabaseStorageContractConfig`: Wired in `SyncServiceLocator` to the verified backend contract (`PHASE_C_ANDROID_STORAGE_CONTRACT.md` on `origin/phase-c-backend-storage`):
+     - `course-resources` (`courses/{courseId}/lessons/{lessonId}/{fileUuid}.{ext}`, max `50 MiB`)
+     - `assignment-submissions` (`courses/{courseId}/assignments/{assignmentId}/students/{studentId}/{fileUuid}.{ext}`, max `25 MiB`)
+     - Canonical authenticated object URLs without `?token=` persistence.
+   - `HttpStorageFileGateway`: Active implementation in `SyncServiceLocator` using Ktor streaming, `x-upsert: false`, `409 Duplicate` idempotent retry handling, and authenticated Supabase user JWT tokens without embedding any privileged credentials.
 
 2. **File Selection & Streaming Validation (`app/src/main/java/com/example/learnhub/files/FileSelectionAndValidation.kt`)**
    - `FileValidationPolicy`: Enforces size limits (`50 MiB` for `COURSE_RESOURCE`, `25 MiB` for `ASSIGNMENT_ATTACHMENT`) and allowed MIME-to-extension mappings.
@@ -27,14 +29,13 @@
    - `AssignmentsScreen.kt`: Student `OpenDocument` attachment picker (`Attach File`) supporting multiple staged attachments while preserving the existing `AssignmentSubmissionEntity.id` on resubmission; per-attachment upload status/progress/`Retry`/`Remove`; faculty `Review Submissions` attachment display and `Download` action with progress and error feedback.
    - `MainActivity.kt`: Wires `SyncServiceLocator.fileTransferManager` into `CurriculumManagementScreen`, `EnhancedLessonViewerScreen`, `AssignmentsScreen`, `LaunchedEffect(currentSupabaseUserId, normalizedUserEmail)` (`fileTransferManager.onUserSignedIn`), and sign-out (`fileTransferManager.onUserSignedOut()`).
 
-## 2. Backend Contract Dependencies (`PHASE_C_ANDROID_STORAGE_CONTRACT.md`)
+## 2. Backend Contract Integration (`PHASE_C_ANDROID_STORAGE_CONTRACT.md`)
 
-Because the backend collaborator is implementing Storage independently on `phase-c-backend-storage`, the following items remain unconfigured in `SyncServiceLocator` (`UnconfiguredStorageContractConfig`) until `PHASE_C_ANDROID_STORAGE_CONTRACT.md` is available:
-- Exact private bucket names for course resources and assignment submission attachments.
-- Exact Storage object path format and canonical object URL / signed URL endpoint contract.
-- Server-side MIME / max-size limits if different from Android defaults (`50 MiB` / `25 MiB`).
-- Metadata table column mapping / RPC contract if Storage objects require dedicated metadata table rows beyond `lesson_resources` and `assignment_submissions`.
-- Idempotent overwrite/duplicate status code handling (`409` / `alreadyExisted`) on retry.
+Adapted to `PHASE_C_ANDROID_STORAGE_CONTRACT.md` (published on `origin/phase-c-backend-storage` without merging branches or modifying `supabase/`):
+- `SupabaseStorageContractConfig` + `HttpStorageFileGateway` wired in `SyncServiceLocator.kt`.
+- `SupabaseLessonResourceWriteDto` & `LessonResourceSyncPayload` updated with `storage_bucket`, `storage_path`, `file_name`, `file_size_bytes`.
+- `SupabaseSubmissionInsertDto`, `SupabaseSubmissionUpdateDto`, & `AssignmentSubmissionSyncPayload` updated with `attachment_bucket`, `attachment_path`, `attachment_mime_type`, `attachment_size_bytes`.
+- `CurriculumManagementScreen.kt` delete flow updated to delete DB metadata (`lesson_resources`) prior to deleting the Storage object.
 
 ## 3. Files Created or Modified
 
@@ -50,6 +51,7 @@ Because the backend collaborator is implementing Storage independently on `phase
 - Modified: `app/src/main/java/com/example/learnhub/ui/lms/EnhancedLessonViewerScreen.kt`
 - Modified: `app/src/main/java/com/example/learnhub/ui/lms/AssignmentsScreen.kt`
 - Modified: `app/src/main/java/com/example/learnhub/MainActivity.kt`
+- Modified: `app/src/main/java/com/example/learnhub/lms/SupabaseLmsDtos.kt`, `app/src/main/java/com/example/learnhub/sync/SyncPayloads.kt`, `app/src/main/java/com/example/learnhub/sync/SyncEngine.kt`
 - Created tests: `Migration15To16Test.kt`, `PhaseCAndroidFilesUnitTest.kt`, `PhaseCAndroidFilesInstrumentedTest.kt`
 - Updated migration tests for v16: `Migration8To9Test.kt`, `Migration12To13Test.kt`, `Migration13To14Test.kt`, `Migration14To15Test.kt`
 - Created docs: `PHASE_C_ANDROID_AUDIT.md`, `PHASE_C_ANDROID_IMPLEMENTATION_REPORT.md`, `PHASE_C_ANDROID_TEST_REPORT.md`, `PHASE_C_ANDROID_OFFLINE_SYNC_REPORT.md`

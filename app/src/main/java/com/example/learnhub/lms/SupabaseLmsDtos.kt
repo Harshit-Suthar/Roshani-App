@@ -233,6 +233,10 @@ data class SupabaseLessonResourceWriteDto(
     @SerialName("resource_type") val resourceType: String = ResourceType.LINK,
     @SerialName("url") val url: String,
     @SerialName("mime_type") val mimeType: String? = null,
+    @SerialName("storage_bucket") val storageBucket: String? = null,
+    @SerialName("storage_path") val storagePath: String? = null,
+    @SerialName("file_name") val fileName: String? = null,
+    @SerialName("file_size_bytes") val fileSizeBytes: Long? = null,
     @SerialName("sort_order") val sortOrder: Int = 0
 )
 
@@ -298,6 +302,10 @@ data class SupabaseSubmissionInsertDto(
     @SerialName("submission_text") val submissionText: String = "",
     @SerialName("attachment_url") val attachmentUrl: String? = null,
     @SerialName("attachment_name") val attachmentName: String? = null,
+    @SerialName("attachment_bucket") val attachmentBucket: String? = null,
+    @SerialName("attachment_path") val attachmentPath: String? = null,
+    @SerialName("attachment_mime_type") val attachmentMimeType: String? = null,
+    @SerialName("attachment_size_bytes") val attachmentSizeBytes: Long? = null,
     @SerialName("status") val status: String = SubmissionStatus.SUBMITTED,
     @SerialName("client_request_id") val clientRequestId: String? = null
 )
@@ -308,6 +316,10 @@ data class SupabaseSubmissionUpdateDto(
     @SerialName("submission_text") val submissionText: String = "",
     @SerialName("attachment_url") val attachmentUrl: String? = null,
     @SerialName("attachment_name") val attachmentName: String? = null,
+    @SerialName("attachment_bucket") val attachmentBucket: String? = null,
+    @SerialName("attachment_path") val attachmentPath: String? = null,
+    @SerialName("attachment_mime_type") val attachmentMimeType: String? = null,
+    @SerialName("attachment_size_bytes") val attachmentSizeBytes: Long? = null,
     @SerialName("status") val status: String = SubmissionStatus.SUBMITTED
 )
 
