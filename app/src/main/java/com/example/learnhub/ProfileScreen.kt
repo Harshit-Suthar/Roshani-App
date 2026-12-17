@@ -12,9 +12,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.learnhub.data.UserEntity
+import com.example.learnhub.observability.AnalyticsManager
 import com.example.learnhub.ui.theme.*
 
 @Composable
@@ -195,6 +197,55 @@ fun ProfileScreen(
                         shape = RoundedCornerShape(14.dp),
                         colors = learnHubTextFieldColors()
                     )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            val context = LocalContext.current
+            var analyticsConsent by remember {
+                mutableStateOf(AnalyticsManager.hasUserConsented(context))
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = PureWhite,
+                border = BorderStroke(1.dp, OutlineBorder)
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Text(
+                        text = "Privacy & Analytics Settings",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = NavyAbyss
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Help improve LearnHub by sharing anonymous usage insights. Privacy-first, opt-in optional.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SteelBlue
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Share Anonymous Usage Analytics",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = NavyAbyss
+                        )
+                        Switch(
+                            checked = analyticsConsent,
+                            onCheckedChange = { isChecked ->
+                                analyticsConsent = isChecked
+                                AnalyticsManager.setConsent(context, isChecked)
+                            }
+                        )
+                    }
                 }
             }
 
