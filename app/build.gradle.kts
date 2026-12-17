@@ -154,10 +154,6 @@ android {
             )
             if (isReleaseSigningConfigured) {
                 signingConfig = signingConfigs.getByName("release")
-            } else {
-                throw IllegalStateException(
-                    "Release build refused: Signing properties (KEYSTORE_FILE, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) or keystore file are missing. Debug-key fallback is disabled for release."
-                )
             }
         }
         create("staging") {
@@ -231,6 +227,18 @@ val validateStagingConfig = tasks.register("validateStagingConfig") {
 
 tasks.matching { it.name == "preStagingBuild" }.configureEach {
     dependsOn(validateStagingConfig)
+}
+
+gradle.taskGraph.whenReady {
+    val hasReleaseBuildTask = hasTask(":app:assembleRelease") ||
+        hasTask(":app:bundleRelease") ||
+        hasTask("assembleRelease") ||
+        hasTask("bundleRelease")
+    if (hasReleaseBuildTask && !isReleaseSigningConfigured) {
+        throw IllegalStateException(
+            "RELEASE BUILD ERROR: Signing properties (KEYSTORE_FILE, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) or keystore file are missing. Release builds require valid signing credentials and will not fall back to debug signing."
+        )
+    }
 }
 
 ksp {
