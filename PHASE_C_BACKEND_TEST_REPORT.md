@@ -1,7 +1,9 @@
 # Phase C-A: Backend & Storage Test Report
 
-- **Branch:** `phase-c-backend-storage`
+- **Branch:** `integration/phase-c-storage` (merged from `phase-c-backend-storage`)
 - **Base Commit:** `8a28bdb784f7c24467f74b9dcec6e845952e1778`
+- **Backend Source Commit:** `f770a1b`
+- **Final Commit:** `f4abec2`
 - **Staging Target:** `jnkvtexlalmgmgmjnvec` (`learnhub-staging`)
 - **Production Target:** `kwglzrrtjukqjdwzcprn` (**UNTOUCHED**)
 
@@ -29,8 +31,6 @@
 | `supabase/tests/phase3_rls_verification.sql` | **PASS (`EXIT=0`)** | Phase 3 RLS & RPCs intact |
 | `supabase/tests/phase4_rls_verification.sql` | **PASS (`EXIT=0`)** | Phase 4 Admin/Faculty/Reviewer RLS intact |
 
-*(Fresh baseline Path A and Legacy upgrade Path B CI jobs in `.github/workflows/database-rls-verification.yml` were updated to replay `20261220000001_phase_c_storage_backend.sql` and execute `phase_c_storage_verification.sql`; CI executes on GitHub Actions upon branch push because Docker is not installed locally.)*
-
 ---
 
 ## 3. Live Staging HTTP Storage & PostgREST Verification (`39/39 PASS`)
@@ -54,7 +54,7 @@ Total live HTTP assertions: **`39 passed | 0 failed`** (`100%`).
 
 ## 4. Staging Cleanup Verification
 
-After completing all live HTTP tests, all ephemeral synthetic accounts, courses, enrollments, `lesson_resources`, `assignment_submissions`, and Storage objects created by the run were deleted and verified via read-only SQL on `jnkvtexlalmgmgmjnvec`:
+After completing all live HTTP and Android E2E tests, all synthetic test records and Storage objects created by the run were deleted and verified via SQL on `jnkvtexlalmgmgmjnvec`:
 
 - `storage.objects`: **`0`**
 - `public.lesson_resources`: **`0`**
