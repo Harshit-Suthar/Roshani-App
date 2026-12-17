@@ -23,13 +23,17 @@ import androidx.media3.ui.PlayerView
 import com.example.learnhub.LearnHubTopBar
 import com.example.learnhub.data.CourseEntity
 import com.example.learnhub.data.phase3.LessonEntity
+import com.example.learnhub.files.FileTransferEntity
+import com.example.learnhub.files.FileTransferManager
 import com.example.learnhub.lms.CurriculumRepository
 import com.example.learnhub.lms.HttpsUrlValidator
 import com.example.learnhub.lms.LessonType
 import com.example.learnhub.lms.LmsResult
 import com.example.learnhub.ui.theme.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import java.io.File
 
 @Composable
 fun EnhancedLessonViewerScreen(
@@ -40,7 +44,8 @@ fun EnhancedLessonViewerScreen(
     userEmail: String,
     userId: String?,
     canMarkComplete: Boolean,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    fileTransferManager: FileTransferManager? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -165,33 +170,123 @@ fun EnhancedLessonViewerScreen(
                 }
             }
 
+            val lessonTransfers by remember(fileTransferManager, userId, activeLesson.id) {
+                fileTransferManager?.observeTransfersForLesson(userId, activeLesson.id) ?: flowOf(emptyList())
+            }.collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main)
+            val transferByResourceId = remember(lessonTransfers) {
+                lessonTransfers.associateBy { it.linkedRecordId }
+            }
+
             // Attached learning resources
-            if (resources.isNotEmpty()) {
-                Text("Learning Resources", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = NavyAbyss)
+            Text("Learning Resources", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = NavyAbyss)
+            if (resources.isEmpty()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = SurfaceTint,
+                    border = BorderStroke(1.dp, OutlineBorder)
+                ) {
+                    Text(
+                        text = "No downloadable resources attached to this lesson.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            } else {
                 resources.forEach { res ->
+                    val transfer: FileTransferEntity? = transferByResourceId[res.id]
+                    var downloadProgress by remember(res.id) { mutableStateOf<Float?>(null) }
+                    var downloadedFile by remember(res.id) { mutableStateOf<File?>(null) }
+                    var downloadError by remember(res.id) { mutableStateOf<String?>(null) }
+
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
                         color = PureWhite,
                         border = BorderStroke(1.dp, OutlineBorder)
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.padding(14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(res.title, fontWeight = FontWeight.SemiBold, color = NavyAbyss)
-                                Text(res.resourceType.uppercase(), style = MaterialTheme.typography.labelSmall, color = SteelBlue)
-                            }
-                            OutlinedButton(onClick = {
-                                when (val v = HttpsUrlValidator.validateRequired(res.url)) {
-                                    is LmsResult.Success -> runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(v.data)))
-                                    }.onFailure { linkError = "No app available to open this URL." }
-                                    is LmsResult.Failure -> linkError = v.message
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(res.title, fontWeight = FontWeight.SemiBold, color = NavyAbyss)
+                                    val meta = buildString {
+                                        append(res.resourceType.uppercase())
+                                        res.mimeType?.let { append(" • $it") }
+                                        transfer?.let { append(" • ${(it.fileSizeBytes / 1024).coerceAtLeast(1)} KB") }
+                                    }
+                                    Text(meta, style = MaterialTheme.typography.labelSmall, color = SteelBlue)
                                 }
-                            }) { Text("Open") }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    val resolvedStorageRef = if (transfer?.storageBucket != null && transfer.storagePath != null) {
+                                        transfer.storageBucket to transfer.storagePath
+                                    } else {
+                                        parseStorageUrlReference(res.url)
+                                    }
+                                    if (fileTransferManager != null && resolvedStorageRef != null) {
+                                        OutlinedButton(
+                                            enabled = downloadProgress == null,
+                                            onClick = {
+                                                downloadProgress = 0.05f
+                                                downloadError = null
+                                                scope.launch {
+                                                    val outDir = File(context.filesDir, "downloads")
+                                                    val fallbackName = resolvedStorageRef.second.substringAfterLast('/').ifBlank { "${res.id}.${res.resourceType}" }
+                                                    when (
+                                                        val dl = fileTransferManager.downloadFile(
+                                                            ownerUserId = userId.orEmpty(),
+                                                            bucket = resolvedStorageRef.first,
+                                                            objectPath = resolvedStorageRef.second,
+                                                            fileName = transfer?.originalFileName ?: fallbackName,
+                                                            targetDir = outDir,
+                                                            onProgress = { pct -> downloadProgress = pct }
+                                                        )
+                                                    ) {
+                                                        is LmsResult.Success -> downloadedFile = dl.data
+                                                        is LmsResult.Failure -> downloadError = dl.message
+                                                    }
+                                                    downloadProgress = null
+                                                }
+                                            }
+                                        ) {
+                                            Text(if (downloadedFile != null) "Re-download" else "Download")
+                                        }
+                                    } else {
+                                        OutlinedButton(onClick = {
+                                            when (val v = HttpsUrlValidator.validateRequired(res.url)) {
+                                                is LmsResult.Success -> runCatching {
+                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(v.data)))
+                                                }.onFailure { linkError = "No app available to open this URL." }
+                                                is LmsResult.Failure -> linkError = v.message
+                                            }
+                                        }) { Text("Open") }
+                                    }
+                                }
+                            }
+
+                            downloadProgress?.let { pct ->
+                                LinearProgressIndicator(
+                                    progress = { pct.coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            downloadedFile?.let { file ->
+                                Text(
+                                    text = "Downloaded locally: ${file.name} (${(file.length() / 1024).coerceAtLeast(1)} KB)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SuccessGreen
+                                )
+                            }
+                            downloadError?.let { err ->
+                                Text(err, style = MaterialTheme.typography.labelSmall, color = DangerRed)
+                            }
                         }
                     }
                 }
@@ -243,5 +338,21 @@ fun EnhancedLessonViewerScreen(
                 ) { Text("Next →") }
             }
         }
+    }
+}
+
+private fun parseStorageUrlReference(url: String?): Pair<String, String>? {
+    if (url.isNullOrBlank()) return null
+    val marker = "/storage/v1/object/"
+    val idx = url.indexOf(marker)
+    if (idx < 0) return null
+    val rest = url.substring(idx + marker.length).trimStart('/')
+    val parts = rest.split('/', limit = 3)
+    return when {
+        parts.size == 3 && (parts[0] == "authenticated" || parts[0] == "public" || parts[0] == "sign") ->
+            parts[1] to parts[2]
+        parts.size >= 2 ->
+            parts[0] to rest.substringAfter('/')
+        else -> null
     }
 }

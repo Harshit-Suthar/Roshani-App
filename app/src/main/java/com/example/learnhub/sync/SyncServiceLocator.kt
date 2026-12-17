@@ -6,6 +6,12 @@ import com.example.learnhub.SupabaseClientProvider
 import com.example.learnhub.data.LearnHubDatabase
 import com.example.learnhub.data.PostgrestCourseRemoteDataSource
 import com.example.learnhub.data.phase3.PostgrestLmsRemoteDataSource
+import com.example.learnhub.files.FileTransferManager
+import com.example.learnhub.files.FileTransferSchedulerImpl
+import com.example.learnhub.files.StorageContractConfig
+import com.example.learnhub.files.StorageFileGateway
+import com.example.learnhub.files.UnconfiguredStorageContractConfig
+import com.example.learnhub.files.UnconfiguredStorageFileGateway
 import io.github.jan.supabase.auth.auth
 
 /**
@@ -36,6 +42,13 @@ object SyncServiceLocator {
     @Volatile
     private var _syncEngine: SyncEngine? = null
 
+    @Volatile
+    private var _fileTransferManager: FileTransferManager? = null
+
+    val storageContractConfig: StorageContractConfig = UnconfiguredStorageContractConfig
+
+    val storageGateway: StorageFileGateway = UnconfiguredStorageFileGateway()
+
     val syncEngine: SyncEngine
         get() = _syncEngine ?: synchronized(this) {
             val ctx = requireNotNull(appContext) {
@@ -49,6 +62,21 @@ object SyncServiceLocator {
                 scheduler = SyncSchedulerImpl(ctx),
                 accountScopeStore = SharedPreferencesAccountScopeStore(ctx)
             ).also { _syncEngine = it }
+        }
+
+    val fileTransferManager: FileTransferManager
+        get() = _fileTransferManager ?: synchronized(this) {
+            val ctx = requireNotNull(appContext) {
+                "SyncServiceLocator.initialize(context) must be called before accessing fileTransferManager."
+            }
+            _fileTransferManager ?: FileTransferManager(
+                database = LearnHubDatabase.getDatabase(ctx),
+                storageGateway = storageGateway,
+                contractConfig = storageContractConfig,
+                sessionProvider = sessionProvider,
+                syncEnqueuer = syncEngine,
+                scheduler = FileTransferSchedulerImpl(ctx)
+            ).also { _fileTransferManager = it }
         }
 
     fun initialize(context: Context) {

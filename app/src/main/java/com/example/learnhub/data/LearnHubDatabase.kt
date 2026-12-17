@@ -30,6 +30,8 @@ import com.example.learnhub.data.phase3.QuizDao
 import com.example.learnhub.data.phase3.QuizEntity
 import com.example.learnhub.data.phase3.QuizOptionEntity
 import com.example.learnhub.data.phase3.QuizQuestionEntity
+import com.example.learnhub.files.FileTransferDao
+import com.example.learnhub.files.FileTransferEntity
 import com.example.learnhub.sync.SyncOperationDao
 import com.example.learnhub.sync.SyncOperationEntity
 
@@ -61,9 +63,10 @@ import com.example.learnhub.sync.SyncOperationEntity
         AdminSettingsCacheEntity::class,
         AuditLogCacheEntity::class,
         ManagementAlertCacheEntity::class,
-        SyncOperationEntity::class
+        SyncOperationEntity::class,
+        FileTransferEntity::class
     ],
-    version = 15,
+    version = 16,
     exportSchema = true
 )
 abstract class LearnHubDatabase : RoomDatabase() {
@@ -97,6 +100,8 @@ abstract class LearnHubDatabase : RoomDatabase() {
     abstract fun phase4CacheDao(): Phase4CacheDao
 
     abstract fun syncOperationDao(): SyncOperationDao
+
+    abstract fun fileTransferDao(): FileTransferDao
 
     companion object {
 
@@ -1283,6 +1288,56 @@ abstract class LearnHubDatabase : RoomDatabase() {
             }
         }
 
+        // Migration from database version 15 to version 16 (Phase C-B Durable File Transfer Queue)
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `file_transfers` (
+                        `id` TEXT NOT NULL,
+                        `ownerUserId` TEXT NOT NULL,
+                        `ownerEmail` TEXT NOT NULL,
+                        `scopeType` TEXT NOT NULL,
+                        `courseId` TEXT NOT NULL,
+                        `targetEntityId` TEXT NOT NULL,
+                        `linkedRecordId` TEXT NOT NULL,
+                        `direction` TEXT NOT NULL,
+                        `localFilePath` TEXT NOT NULL,
+                        `originalFileName` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `fileExtension` TEXT NOT NULL,
+                        `fileSizeBytes` INTEGER NOT NULL,
+                        `storageBucket` TEXT,
+                        `storagePath` TEXT,
+                        `remoteReferenceUrl` TEXT,
+                        `status` TEXT NOT NULL,
+                        `progress` REAL NOT NULL,
+                        `retryCount` INTEGER NOT NULL,
+                        `maxRetries` INTEGER NOT NULL,
+                        `nextAttemptAt` INTEGER NOT NULL,
+                        `lastErrorMessage` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                """)
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_file_transfers_ownerUserId_status_nextAttemptAt` ON `file_transfers` (`ownerUserId`, `status`, `nextAttemptAt`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_file_transfers_ownerUserId_scopeType_targetEntityId` ON `file_transfers` (`ownerUserId`, `scopeType`, `targetEntityId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_file_transfers_linkedRecordId` ON `file_transfers` (`linkedRecordId`)"
+                )
+
+                db.query("PRAGMA foreign_key_check").use { cursor ->
+                    check(!cursor.moveToFirst()) {
+                        "MIGRATION_15_16 foreign_key_check failed for table=${cursor.getString(0)}"
+                    }
+                }
+            }
+        }
+
         private fun queryCount(db: SupportSQLiteDatabase, sql: String): Long {
             return db.query(sql).use { cursor ->
                 if (cursor.moveToFirst()) cursor.getLong(0) else 0L
@@ -1310,7 +1365,8 @@ abstract class LearnHubDatabase : RoomDatabase() {
                         MIGRATION_11_12,
                         MIGRATION_12_13,
                         MIGRATION_13_14,
-                        MIGRATION_14_15
+                        MIGRATION_14_15,
+                        MIGRATION_15_16
                     )
                     .build()
 
