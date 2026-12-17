@@ -808,6 +808,9 @@ fun LearnHubApp(
         SyncServiceLocator.initialize(context)
         SyncServiceLocator.syncEngine
     }
+    val fileTransferManager = remember(context, syncEngine) {
+        SyncServiceLocator.fileTransferManager
+    }
     val courseCatalogRepository = remember(courseDao, syncEngine) {
         CourseCatalogRepository(courseDao, syncEngine)
     }
@@ -1067,6 +1070,7 @@ fun LearnHubApp(
     LaunchedEffect(currentSupabaseUserId, normalizedUserEmail) {
         if (currentSupabaseUserId.isNotBlank() && normalizedUserEmail.isNotBlank()) {
             syncEngine.onUserSignedIn(currentSupabaseUserId)
+            fileTransferManager.onUserSignedIn(currentSupabaseUserId)
             val pullResult = syncEngine.pullCloudStateForUser(
                 activeUserId = currentSupabaseUserId,
                 activeEmail = normalizedUserEmail
@@ -1371,6 +1375,7 @@ fun LearnHubApp(
             } finally {
                 // Cancel pending background sync immediately while preserving User's isolated queue in Room
                 syncEngine.onUserSignedOut()
+                fileTransferManager.onUserSignedOut()
                 // Clear account-agnostic server caches and synced announcements to prevent cross-account leakage
                 try {
                     syncEngine.clearAccountScopedCachesOnSignOut()
@@ -2516,6 +2521,7 @@ fun LearnHubApp(
                     actorRole = userProfile?.role,
                     actorUserId = currentSupabaseUserId.ifBlank { null },
                     actorEmail = normalizedUserEmail.ifBlank { null },
+                    fileTransferManager = fileTransferManager,
                     onPreviewLesson = { lesson ->
                         scope.launch {
                             val ordered = curriculumRepository.getOrderedLessons(course.id, includeUnpublished = true)
@@ -2525,7 +2531,7 @@ fun LearnHubApp(
                             currentScreen = "enhancedLessonViewer"
                         }
                     },
-                    onBack = { currentScreen = "courseManagement" }
+                    onBack = { currentScreen = phase3ReturnScreen }
                 )
             } ?: LaunchedEffect(Unit) { currentScreen = "courseManagement" }
         }
@@ -2544,6 +2550,7 @@ fun LearnHubApp(
                     userEmail = normalizedUserEmail,
                     userId = currentSupabaseUserId.ifBlank { null },
                     canMarkComplete = canComplete,
+                    fileTransferManager = fileTransferManager,
                     onBack = { currentScreen = phase3ReturnScreen }
                 )
             } else {
@@ -2592,6 +2599,7 @@ fun LearnHubApp(
                     userId = currentSupabaseUserId.ifBlank { null },
                     userRole = userProfile?.role,
                     canManage = canManage,
+                    fileTransferManager = fileTransferManager,
                     onBack = { currentScreen = phase3ReturnScreen }
                 )
             } ?: LaunchedEffect(Unit) { currentScreen = "dashboard" }
@@ -2741,7 +2749,35 @@ fun LearnHubApp(
                 FacultyWorkspaceScreen(
                     viewModel = facultyWorkspaceViewModel,
                     onBack = { currentScreen = "dashboard" },
-                    onUnauthorized = { currentScreen = "dashboard" }
+                    onUnauthorized = { currentScreen = "dashboard" },
+                    onOpenCourseCurriculum = { courseId ->
+                        scope.launch {
+                            if (currentSupabaseUserId.isNotBlank()) {
+                                syncEngine.pullCourseContent(courseId, currentSupabaseUserId)
+                            }
+                            val course = allCoursesForManagement.firstOrNull { it.id == courseId }
+                                ?: database.courseDao().getCourseByIdOnce(courseId)
+                            if (course != null) {
+                                selectedManagedCourse = course
+                                phase3ReturnScreen = "facultyWorkspace"
+                                currentScreen = "curriculumManagement"
+                            }
+                        }
+                    },
+                    onOpenCourseAssignments = { courseId ->
+                        scope.launch {
+                            if (currentSupabaseUserId.isNotBlank()) {
+                                syncEngine.pullCourseContent(courseId, currentSupabaseUserId)
+                            }
+                            val course = allCoursesForManagement.firstOrNull { it.id == courseId }
+                                ?: database.courseDao().getCourseByIdOnce(courseId)
+                            if (course != null) {
+                                selectedManagedCourse = course
+                                phase3ReturnScreen = "facultyWorkspace"
+                                currentScreen = "assignments"
+                            }
+                        }
+                    }
                 )
             } else {
                 LaunchedEffect(Unit) {

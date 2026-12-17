@@ -70,7 +70,9 @@ import java.util.Locale
 fun FacultyWorkspaceScreen(
     viewModel: FacultyWorkspaceViewModel,
     onBack: () -> Unit,
-    onUnauthorized: () -> Unit = onBack
+    onUnauthorized: () -> Unit = onBack,
+    onOpenCourseCurriculum: (String) -> Unit = {},
+    onOpenCourseAssignments: (String) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle(context = Dispatchers.Main)
     val authorized = AuthRoles.canAccessFacultyWorkspace(uiState.actorRole) || AuthRoles.isAdmin(uiState.actorRole)
@@ -172,7 +174,11 @@ fun FacultyWorkspaceScreen(
                     onSelectDateRange = { viewModel.setDateRangeDays(it) }
                 )
 
-                FacultySection.MY_COURSES -> FacultyMyCoursesContent(uiState = uiState)
+                FacultySection.MY_COURSES -> FacultyMyCoursesContent(
+                    uiState = uiState,
+                    onOpenCourseCurriculum = onOpenCourseCurriculum,
+                    onOpenCourseAssignments = onOpenCourseAssignments
+                )
 
                 FacultySection.STUDENTS -> FacultyStudentsContent(
                     uiState = uiState,
@@ -271,7 +277,11 @@ private fun FacultyDashboardContent(
 }
 
 @Composable
-private fun FacultyMyCoursesContent(uiState: FacultyWorkspaceUiState) {
+private fun FacultyMyCoursesContent(
+    uiState: FacultyWorkspaceUiState,
+    onOpenCourseCurriculum: (String) -> Unit,
+    onOpenCourseAssignments: (String) -> Unit
+) {
     if (uiState.assignedCourses.isEmpty() && !uiState.isLoading) {
         EmptyStateCard(
             title = "No courses assigned yet",
@@ -301,6 +311,14 @@ private fun FacultyMyCoursesContent(uiState: FacultyWorkspaceUiState) {
                         StatusBadge(status = c.assignmentRole)
                     }
                     Text("Category: ${c.category.ifBlank { "General" }}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { onOpenCourseCurriculum(c.courseId) }) {
+                            Text("Curriculum")
+                        }
+                        TextButton(onClick = { onOpenCourseAssignments(c.courseId) }) {
+                            Text("Assignments")
+                        }
+                    }
                 }
             }
         }

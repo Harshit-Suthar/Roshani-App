@@ -1,5 +1,7 @@
 package com.example.learnhub.ui.lms
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -12,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -19,13 +22,21 @@ import com.example.learnhub.LearnHubTopBar
 import com.example.learnhub.data.CourseEntity
 import com.example.learnhub.data.phase3.CourseSectionEntity
 import com.example.learnhub.data.phase3.LessonEntity
+import com.example.learnhub.files.FileTransferEntity
+import com.example.learnhub.files.FileTransferManager
+import com.example.learnhub.files.FileTransferStatus
+import com.example.learnhub.files.FileValidationPolicy
+import com.example.learnhub.files.FileValidator
+import com.example.learnhub.files.ValidatedFileDraft
 import com.example.learnhub.lms.CurriculumRepository
 import com.example.learnhub.lms.LessonType
 import com.example.learnhub.lms.LmsResult
 import com.example.learnhub.lms.ResourceType
 import com.example.learnhub.ui.theme.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun CurriculumManagementScreen(
@@ -35,7 +46,8 @@ fun CurriculumManagementScreen(
     actorUserId: String?,
     actorEmail: String?,
     onPreviewLesson: (LessonEntity) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    fileTransferManager: FileTransferManager? = null
 ) {
     val scope = rememberCoroutineScope()
     val sections by curriculumRepository.observeSections(course.id, includeUnpublished = true)
@@ -276,6 +288,20 @@ fun CurriculumManagementScreen(
                                                         colors = ButtonDefaults.textButtonColors(contentColor = DangerRed)
                                                     ) { Text("Del") }
                                                 }
+
+                                                LessonResourcesInlineList(
+                                                    lesson = lesson,
+                                                    courseId = course.id,
+                                                    curriculumRepository = curriculumRepository,
+                                                    fileTransferManager = fileTransferManager,
+                                                    actorRole = actorRole,
+                                                    actorUserId = actorUserId,
+                                                    actorEmail = actorEmail,
+                                                    onFeedback = { msg, err ->
+                                                        feedback = msg
+                                                        isError = err
+                                                    }
+                                                )
                                             }
                                         }
                                     }
@@ -394,48 +420,182 @@ fun CurriculumManagementScreen(
     }
 
     showResourceDialogForLesson?.let { lesson ->
-        var rTitle by remember { mutableStateOf("") }
-        var rUrl by remember { mutableStateOf("") }
-        var rType by remember { mutableStateOf(ResourceType.LINK) }
+        val context = LocalContext.current
+        var rTitle by remember(lesson.id) { mutableStateOf("") }
+        var rUrl by remember(lesson.id) { mutableStateOf("") }
+        var rType by remember(lesson.id) { mutableStateOf(ResourceType.PDF) }
+        var stagedDraft by remember(lesson.id) { mutableStateOf<ValidatedFileDraft?>(null) }
+        var fileValidationError by remember(lesson.id) { mutableStateOf<String?>(null) }
+        var isStagingFile by remember(lesson.id) { mutableStateOf(false) }
+        var isSubmittingResource by remember(lesson.id) { mutableStateOf(false) }
+
+        val docPickerLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            val uid = actorUserId?.trim().orEmpty().ifEmpty { "local" }
+            isStagingFile = true
+            fileValidationError = null
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    FileValidator.stageFromContentUri(
+                        context = context,
+                        uri = uri,
+                        ownerUserId = uid,
+                        policy = FileValidationPolicy.COURSE_RESOURCE
+                    )
+                }
+                when (res) {
+                    is LmsResult.Success -> {
+                        stagedDraft = res.data
+                        if (rTitle.isBlank()) {
+                            rTitle = res.data.originalFileName.substringBeforeLast('.')
+                        }
+                        rType = when {
+                            res.data.mimeType == "application/pdf" -> ResourceType.PDF
+                            res.data.mimeType.startsWith("video/") -> ResourceType.VIDEO
+                            else -> ResourceType.DOCUMENT
+                        }
+                    }
+                    is LmsResult.Failure -> {
+                        stagedDraft = null
+                        fileValidationError = res.message
+                    }
+                }
+                isStagingFile = false
+            }
+        }
+
         AlertDialog(
-            onDismissRequest = { showResourceDialogForLesson = null },
+            onDismissRequest = { if (!isSubmittingResource) showResourceDialogForLesson = null },
             title = { Text("Add Resource: ${lesson.title}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = rTitle, onValueChange = { rTitle = it }, label = { Text("Resource title") }, singleLine = true)
-                    OutlinedTextField(value = rUrl, onValueChange = { rUrl = it }, label = { Text("HTTPS URL") }, singleLine = true)
+                    OutlinedTextField(
+                        value = rTitle,
+                        onValueChange = { rTitle = it },
+                        label = { Text("Resource title") },
+                        singleLine = true,
+                        enabled = !isSubmittingResource
+                    )
+
+                    if (fileTransferManager != null) {
+                        OutlinedButton(
+                            onClick = { docPickerLauncher.launch(FileValidationPolicy.DOCUMENT_PICKER_MIME_TYPES) },
+                            enabled = !isStagingFile && !isSubmittingResource,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (isStagingFile) "Validating file..." else "Select File (PDF, Docs, Image, MP4)")
+                        }
+
+                        stagedDraft?.let { draft ->
+                            Surface(
+                                color = SurfaceTint,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, OutlineBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(draft.originalFileName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                        Text("${(draft.fileSizeBytes / 1024).coerceAtLeast(1)} KB • ${draft.mimeType}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                    }
+                                    TextButton(onClick = {
+                                        runCatching { draft.stagedFile.delete() }
+                                        stagedDraft = null
+                                    }) { Text("Clear") }
+                                }
+                            }
+                        }
+
+                        fileValidationError?.let {
+                            Text(it, color = DangerRed, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+
+                    if (stagedDraft == null) {
+                        OutlinedTextField(
+                            value = rUrl,
+                            onValueChange = { rUrl = it },
+                            label = { Text("Or enter HTTPS URL") },
+                            singleLine = true,
+                            enabled = !isSubmittingResource
+                        )
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         ResourceType.ALL.forEach { t ->
                             FilterChip(selected = rType == t, onClick = { rType = t }, label = { Text(t.uppercase()) })
                         }
                     }
-                    Text(
-                        text = "Direct binary file upload is unavailable (Supabase Storage is not configured). Attach a validated HTTPS link instead.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    scope.launch {
-                        val res = curriculumRepository.addResource(
-                            actorRole, actorUserId, actorEmail, course.id, lesson.id,
-                            rTitle, rType, rUrl
-                        )
-                        when (res) {
-                            is LmsResult.Success -> {
-                                isError = false; feedback = "Resource attached."
-                                showResourceDialogForLesson = null
-                            }
-                            is LmsResult.Failure -> {
-                                isError = true; feedback = res.message
+                Button(
+                    enabled = !isStagingFile && !isSubmittingResource && (stagedDraft != null || rUrl.isNotBlank()),
+                    onClick = {
+                        isSubmittingResource = true
+                        scope.launch {
+                            try {
+                                val draft = stagedDraft
+                                if (draft != null && fileTransferManager != null) {
+                                    when (
+                                        val res = fileTransferManager.enqueueCourseResourceUpload(
+                                            actorRole = actorRole,
+                                            actorUserId = actorUserId,
+                                            actorEmail = actorEmail,
+                                            courseId = course.id,
+                                            lessonId = lesson.id,
+                                            title = rTitle,
+                                            resourceType = rType,
+                                            draft = draft
+                                        )
+                                    ) {
+                                        is LmsResult.Success -> {
+                                            isError = false
+                                            feedback = "Resource queued for upload (${draft.originalFileName})."
+                                            showResourceDialogForLesson = null
+                                        }
+                                        is LmsResult.Failure -> {
+                                            isError = true
+                                            feedback = res.message
+                                        }
+                                    }
+                                } else {
+                                    val res = curriculumRepository.addResource(
+                                        actorRole, actorUserId, actorEmail, course.id, lesson.id,
+                                        rTitle, rType, rUrl
+                                    )
+                                    when (res) {
+                                        is LmsResult.Success -> {
+                                            isError = false; feedback = "Resource attached."
+                                            showResourceDialogForLesson = null
+                                        }
+                                        is LmsResult.Failure -> {
+                                            isError = true; feedback = res.message
+                                        }
+                                    }
+                                }
+                            } finally {
+                                isSubmittingResource = false
                             }
                         }
                     }
-                }) { Text("Add") }
+                ) { Text(if (stagedDraft != null) "Upload" else "Add") }
             },
-            dismissButton = { TextButton(onClick = { showResourceDialogForLesson = null }) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(
+                    enabled = !isSubmittingResource,
+                    onClick = {
+                        stagedDraft?.stagedFile?.let { runCatching { it.delete() } }
+                        showResourceDialogForLesson = null
+                    }
+                ) { Text("Cancel") }
+            }
         )
     }
 
@@ -477,5 +637,97 @@ fun CurriculumManagementScreen(
             },
             dismissButton = { TextButton(onClick = { lessonToDelete = null }) { Text("Cancel") } }
         )
+    }
+}
+
+@Composable
+private fun LessonResourcesInlineList(
+    lesson: LessonEntity,
+    courseId: String,
+    curriculumRepository: CurriculumRepository,
+    fileTransferManager: FileTransferManager?,
+    actorRole: String?,
+    actorUserId: String?,
+    actorEmail: String?,
+    onFeedback: (String, Boolean) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val resources by curriculumRepository.observeResourcesForLesson(lesson.id)
+        .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main)
+    val transfers by remember(fileTransferManager, actorUserId, lesson.id) {
+        fileTransferManager?.observeTransfersForLesson(actorUserId, lesson.id) ?: flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main)
+
+    if (resources.isEmpty() && transfers.isEmpty()) return
+
+    val transfersByRecord = remember(transfers) {
+        transfers.associateBy { it.linkedRecordId }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        resources.forEach { res ->
+            val transfer: FileTransferEntity? = transfersByRecord[res.id]
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = PureWhite,
+                border = BorderStroke(1.dp, OutlineBorder)
+            ) {
+                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(res.title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = NavyAbyss)
+                            val statusText = transfer?.let { "${it.status} • ${(it.fileSizeBytes / 1024).coerceAtLeast(1)} KB" }
+                                ?: "${res.resourceType.uppercase()} • ${res.syncStatus}"
+                            Text(statusText, style = MaterialTheme.typography.labelSmall, color = SteelBlue)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (transfer != null &&
+                                transfer.status in listOf(FileTransferStatus.FAILED, FileTransferStatus.RETRY_SCHEDULED) &&
+                                fileTransferManager != null &&
+                                !actorUserId.isNullOrBlank()
+                            ) {
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        when (val r = fileTransferManager.retryTransfer(actorUserId, transfer.id)) {
+                                            is LmsResult.Success -> onFeedback("Retry queued.", false)
+                                            is LmsResult.Failure -> onFeedback(r.message, true)
+                                        }
+                                    }
+                                }) { Text("Retry") }
+                            }
+                            TextButton(
+                                onClick = {
+                                    scope.launch {
+                                        curriculumRepository.deleteResource(actorRole, actorUserId, actorEmail, courseId, res.id)
+                                        if (transfer != null && fileTransferManager != null && !actorUserId.isNullOrBlank()) {
+                                            fileTransferManager.cancelOrDeleteTransfer(actorUserId, transfer.id, deleteRemote = true)
+                                        }
+                                        onFeedback("Resource removed.", false)
+                                    }
+                                },
+                                colors = ButtonDefaults.textButtonColors(contentColor = DangerRed)
+                            ) { Text("Remove") }
+                        }
+                    }
+                    if (transfer != null && transfer.status == FileTransferStatus.UPLOADING) {
+                        LinearProgressIndicator(
+                            progress = { transfer.progress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    transfer?.lastErrorMessage?.takeIf { it.isNotBlank() }?.let { err ->
+                        Text(err, style = MaterialTheme.typography.labelSmall, color = DangerRed)
+                    }
+                }
+            }
+        }
     }
 }

@@ -882,6 +882,10 @@ class SyncEngine(
                 resourceType = payload.resourceType,
                 url = payload.url,
                 mimeType = payload.mimeType,
+                storageBucket = payload.storageBucket,
+                storagePath = payload.storagePath,
+                fileName = payload.fileName,
+                fileSizeBytes = payload.fileSizeBytes,
                 sortOrder = payload.sortOrder
             )
         )
@@ -1128,6 +1132,10 @@ class SyncEngine(
                         submissionText = payload.submissionText,
                         attachmentUrl = payload.attachmentUrl,
                         attachmentName = payload.attachmentName,
+                        attachmentBucket = payload.attachmentBucket,
+                        attachmentPath = payload.attachmentPath,
+                        attachmentMimeType = payload.attachmentMimeType,
+                        attachmentSizeBytes = payload.attachmentSizeBytes,
                         status = payload.status
                     )
                 )
@@ -1149,6 +1157,10 @@ class SyncEngine(
                         submissionText = payload.submissionText,
                         attachmentUrl = payload.attachmentUrl,
                         attachmentName = payload.attachmentName,
+                        attachmentBucket = payload.attachmentBucket,
+                        attachmentPath = payload.attachmentPath,
+                        attachmentMimeType = payload.attachmentMimeType,
+                        attachmentSizeBytes = payload.attachmentSizeBytes,
                         status = payload.status,
                         clientRequestId = payload.clientRequestId
                     )
@@ -1608,6 +1620,42 @@ class SyncEngine(
                 }
             if (assignmentEntities.isNotEmpty()) {
                 database.assignmentDao().upsertAssignments(assignmentEntities)
+            }
+
+            // Assignment Submissions (RLS scopes SELECT to student's own rows or assigned faculty's course rows)
+            val unresolvedSubmissionIds = syncDao.getUnresolvedEntityIds(activeUserId, SyncEntityType.ASSIGNMENT_SUBMISSION).toSet()
+            for (assignment in assignmentEntities) {
+                val remoteSubs = runCatching { lmsRemote.fetchSubmissions(assignment.id) }.getOrDefault(emptyList())
+                val subEntities = remoteSubs
+                    .filter { it.id.isNotBlank() && it.id !in unresolvedSubmissionIds }
+                    .map { dto ->
+                        val resolvedEmail = database.userDao().getUserBySupabaseIdOnce(dto.userId)?.email
+                            ?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+                            ?: dto.userId
+                        val submittedMs = ConflictResolver.parseIsoToEpochMs(dto.submittedAt) ?: clockMs()
+                        val gradedMs = ConflictResolver.parseIsoToEpochMs(dto.gradedAt)
+                        AssignmentSubmissionEntity(
+                            id = dto.id,
+                            assignmentId = dto.assignmentId,
+                            courseId = dto.courseId,
+                            userEmail = resolvedEmail,
+                            userId = dto.userId,
+                            submissionText = dto.submissionText,
+                            attachmentUrl = dto.attachmentUrl,
+                            attachmentName = dto.attachmentName,
+                            status = dto.status,
+                            score = dto.score,
+                            feedback = dto.feedback,
+                            gradedByUserId = dto.gradedBy,
+                            submittedAt = submittedMs,
+                            gradedAt = gradedMs,
+                            updatedAt = gradedMs ?: submittedMs,
+                            syncStatus = SyncStatus.SYNCED
+                        )
+                    }
+                if (subEntities.isNotEmpty()) {
+                    database.assignmentDao().upsertSubmissions(subEntities)
+                }
             }
             true
         } catch (ce: CancellationException) {

@@ -135,7 +135,8 @@ class Migration13To14Test {
                 dbName
             ).addMigrations(
                 LearnHubDatabase.MIGRATION_13_14,
-                LearnHubDatabase.MIGRATION_14_15
+                LearnHubDatabase.MIGRATION_14_15,
+                LearnHubDatabase.MIGRATION_15_16
             ).build()
 
             try {
@@ -281,7 +282,8 @@ class Migration13To14Test {
             ).addMigrations(
                 LearnHubDatabase.MIGRATION_12_13,
                 LearnHubDatabase.MIGRATION_13_14,
-                LearnHubDatabase.MIGRATION_14_15
+                LearnHubDatabase.MIGRATION_14_15,
+                LearnHubDatabase.MIGRATION_15_16
             ).build()
 
             try {
