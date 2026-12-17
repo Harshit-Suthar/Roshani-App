@@ -71,7 +71,10 @@ class Migration14To15Test {
             migrated.close()
 
             val roomDb = Room.databaseBuilder(context, LearnHubDatabase::class.java, dbName)
-                .addMigrations(LearnHubDatabase.MIGRATION_14_15)
+                .addMigrations(
+                    LearnHubDatabase.MIGRATION_14_15,
+                    LearnHubDatabase.MIGRATION_15_16
+                )
                 .build()
             try {
                 runBlocking {
@@ -141,7 +144,8 @@ class Migration14To15Test {
                 .addMigrations(
                     LearnHubDatabase.MIGRATION_12_13,
                     LearnHubDatabase.MIGRATION_13_14,
-                    LearnHubDatabase.MIGRATION_14_15
+                    LearnHubDatabase.MIGRATION_14_15,
+                    LearnHubDatabase.MIGRATION_15_16
                 )
                 .build()
             try {

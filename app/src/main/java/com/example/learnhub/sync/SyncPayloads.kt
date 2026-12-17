@@ -55,6 +55,10 @@ data class LessonResourceSyncPayload(
     val resourceType: String = "link",
     val url: String,
     val mimeType: String? = null,
+    val storageBucket: String? = null,
+    val storagePath: String? = null,
+    val fileName: String? = null,
+    val fileSizeBytes: Long? = null,
     val sortOrder: Int = 0
 )
 
@@ -146,6 +150,10 @@ data class AssignmentSubmissionSyncPayload(
     val submissionText: String = "",
     val attachmentUrl: String? = null,
     val attachmentName: String? = null,
+    val attachmentBucket: String? = null,
+    val attachmentPath: String? = null,
+    val attachmentMimeType: String? = null,
+    val attachmentSizeBytes: Long? = null,
     val status: String = "submitted"
 )
 

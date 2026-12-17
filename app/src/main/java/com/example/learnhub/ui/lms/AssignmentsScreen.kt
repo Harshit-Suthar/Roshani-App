@@ -1,5 +1,8 @@
 package com.example.learnhub.ui.lms
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -10,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -17,12 +21,18 @@ import com.example.learnhub.LearnHubTopBar
 import com.example.learnhub.data.CourseEntity
 import com.example.learnhub.data.phase3.AssignmentEntity
 import com.example.learnhub.data.phase3.AssignmentSubmissionEntity
+import com.example.learnhub.files.FileTransferManager
+import com.example.learnhub.files.FileTransferStatus
+import com.example.learnhub.files.FileValidationPolicy
+import com.example.learnhub.files.FileValidator
+import com.example.learnhub.files.ValidatedFileDraft
 import com.example.learnhub.lms.AssignmentRepository
 import com.example.learnhub.lms.LmsResult
 import com.example.learnhub.lms.SubmissionStatus
 import com.example.learnhub.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -35,6 +45,7 @@ fun AssignmentsScreen(
     userId: String?,
     userRole: String?,
     canManage: Boolean,
+    fileTransferManager: FileTransferManager? = null,
     onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -112,6 +123,7 @@ fun AssignmentsScreen(
                         AssignmentCard(
                             assignment = item,
                             assignmentRepository = assignmentRepository,
+                            fileTransferManager = fileTransferManager,
                             userEmail = userEmail,
                             canManage = canManage,
                             dateFormat = fmt,
@@ -173,6 +185,7 @@ fun AssignmentsScreen(
     }
 
     submitTarget?.let { (target, existingSubmission) ->
+        val context = LocalContext.current
         val isResubmit = existingSubmission != null
         var text by remember(target.id, existingSubmission?.id, existingSubmission?.updatedAt) {
             mutableStateOf(existingSubmission?.submissionText.orEmpty())
@@ -183,7 +196,34 @@ fun AssignmentsScreen(
         var attachmentName by remember(target.id, existingSubmission?.id, existingSubmission?.updatedAt) {
             mutableStateOf(existingSubmission?.attachmentName.orEmpty())
         }
+        var stagedDrafts by remember(target.id, existingSubmission?.id) {
+            mutableStateOf<List<ValidatedFileDraft>>(emptyList())
+        }
+        var fileValidationError by remember(target.id) { mutableStateOf<String?>(null) }
         var isSubmitting by remember(target.id) { mutableStateOf(false) }
+
+        val pickAttachmentLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.OpenDocument()
+        ) { uri: Uri? ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                fileValidationError = null
+                when (val validated = FileValidator.stageFromContentUri(
+                    context = context,
+                    uri = uri,
+                    ownerUserId = userId.orEmpty(),
+                    policy = FileValidationPolicy.ASSIGNMENT_ATTACHMENT
+                )) {
+                    is LmsResult.Success -> {
+                        stagedDrafts = stagedDrafts + validated.data
+                    }
+                    is LmsResult.Failure -> {
+                        fileValidationError = validated.message
+                    }
+                }
+            }
+        }
+
         AlertDialog(
             onDismissRequest = { if (!isSubmitting) submitTarget = null },
             title = { Text(if (isResubmit) "Resubmit: ${target.title}" else "Submit: ${target.title}") },
@@ -203,6 +243,63 @@ fun AssignmentsScreen(
                         minLines = 3,
                         enabled = !isSubmitting
                     )
+                    if (fileTransferManager != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                enabled = !isSubmitting,
+                                onClick = {
+                                    pickAttachmentLauncher.launch(
+                                        FileValidationPolicy.ASSIGNMENT_PICKER_MIME_TYPES
+                                    )
+                                }
+                            ) {
+                                Text("Attach File")
+                            }
+                            if (stagedDrafts.isNotEmpty()) {
+                                Text(
+                                    "${stagedDrafts.size} file(s) staged",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RoyalNavy
+                                )
+                            }
+                        }
+                        fileValidationError?.let { err ->
+                            Text(err, style = MaterialTheme.typography.bodySmall, color = DangerRed)
+                        }
+                        stagedDrafts.forEach { draft ->
+                            Surface(
+                                color = SurfaceTint,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "${draft.originalFileName} (${(draft.fileSizeBytes / 1024).coerceAtLeast(1)} KB)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = NavyAbyss,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        enabled = !isSubmitting,
+                                        onClick = {
+                                            runCatching { draft.stagedFile.delete() }
+                                            stagedDrafts = stagedDrafts.filterNot { it.fileUuid == draft.fileUuid }
+                                        }
+                                    ) {
+                                        Text("Remove", color = DangerRed)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = attachmentUrl,
                         onValueChange = { attachmentUrl = it },
@@ -217,11 +314,6 @@ fun AssignmentsScreen(
                         singleLine = true,
                         enabled = !isSubmitting
                     )
-                    Text(
-                        text = "Direct binary file upload is unavailable (Supabase Storage is not configured). Share a validated HTTPS link instead.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
                 }
             },
             confirmButton = {
@@ -232,19 +324,54 @@ fun AssignmentsScreen(
                         isSubmitting = true
                         scope.launch {
                             try {
-                                val res = assignmentRepository.submitAssignment(
-                                    userEmail, userId, target.id, text,
-                                    attachmentUrl.ifBlank { null }, attachmentName.ifBlank { null }
-                                )
-                                when (res) {
-                                    is LmsResult.Success -> {
-                                        isError = false
-                                        feedback = if (isResubmit) "Assignment resubmitted." else "Assignment submitted."
-                                        submitTarget = null
+                                if (stagedDrafts.isNotEmpty() && fileTransferManager != null) {
+                                    var allSucceeded = true
+                                    var failureMsg = ""
+                                    for (draft in stagedDrafts) {
+                                        when (
+                                            val enqueued = fileTransferManager.enqueueAssignmentAttachmentUpload(
+                                                userEmail = userEmail,
+                                                userId = userId,
+                                                assignmentId = target.id,
+                                                submissionText = text,
+                                                draft = draft
+                                            )
+                                        ) {
+                                            is LmsResult.Success -> Unit
+                                            is LmsResult.Failure -> {
+                                                allSucceeded = false
+                                                failureMsg = enqueued.message
+                                                break
+                                            }
+                                        }
                                     }
-                                    is LmsResult.Failure -> {
+                                    if (allSucceeded) {
+                                        isError = false
+                                        feedback = if (isResubmit) {
+                                            "Assignment resubmitted with ${stagedDrafts.size} queued attachment(s)."
+                                        } else {
+                                            "Assignment submitted with ${stagedDrafts.size} queued attachment(s)."
+                                        }
+                                        submitTarget = null
+                                    } else {
                                         isError = true
-                                        feedback = res.message
+                                        feedback = failureMsg
+                                    }
+                                } else {
+                                    val res = assignmentRepository.submitAssignment(
+                                        userEmail, userId, target.id, text,
+                                        attachmentUrl.ifBlank { null }, attachmentName.ifBlank { null }
+                                    )
+                                    when (res) {
+                                        is LmsResult.Success -> {
+                                            isError = false
+                                            feedback = if (isResubmit) "Assignment resubmitted." else "Assignment submitted."
+                                            submitTarget = null
+                                        }
+                                        is LmsResult.Failure -> {
+                                            isError = true
+                                            feedback = res.message
+                                        }
                                     }
                                 }
                             } finally {
@@ -273,6 +400,7 @@ fun AssignmentsScreen(
 private fun AssignmentCard(
     assignment: AssignmentEntity,
     assignmentRepository: AssignmentRepository,
+    fileTransferManager: FileTransferManager?,
     userEmail: String,
     canManage: Boolean,
     dateFormat: SimpleDateFormat,
@@ -284,10 +412,17 @@ private fun AssignmentCard(
     actorUserId: String?,
     onFeedback: (String, Boolean) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val mySubs by assignmentRepository.observeStudentSubmissions(assignment.id, userEmail)
         .collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main)
+    val myTransfers by remember(fileTransferManager, actorUserId, assignment.id) {
+        fileTransferManager?.observeTransfersForAssignment(actorUserId, assignment.id)
+            ?: kotlinx.coroutines.flow.flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList(), context = Dispatchers.Main)
     var gradingTarget by remember { mutableStateOf<AssignmentSubmissionEntity?>(null) }
+    var downloadingSubmissionId by remember { mutableStateOf<String?>(null) }
+    var downloadProgress by remember { mutableFloatStateOf(0f) }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -313,15 +448,88 @@ private fun AssignmentCard(
             }
             mySubs.firstOrNull()?.let { latest ->
                 Surface(color = SurfaceTint, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(10.dp)) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             "Your status: ${latest.status.uppercase()}${latest.score?.let { " • Score: $it/${assignment.maxScore}" } ?: ""}",
                             style = MaterialTheme.typography.labelMedium,
                             color = if (latest.status == SubmissionStatus.GRADED) SuccessGreen else RoyalNavy,
                             fontWeight = FontWeight.Bold
                         )
+                        latest.attachmentName?.takeIf { it.isNotBlank() }?.let { attName ->
+                            Text("Attachment: $attName", style = MaterialTheme.typography.bodySmall, color = NavyAbyss)
+                        }
                         latest.feedback?.takeIf { it.isNotBlank() }?.let {
                             Text("Feedback: $it", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        }
+                    }
+                }
+            }
+            if (!canManage && myTransfers.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    myTransfers.forEach { transfer ->
+                        Surface(
+                            color = SurfaceTint,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            transfer.originalFileName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = NavyAbyss
+                                        )
+                                        Text(
+                                            "Upload: ${transfer.status}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = when (transfer.status) {
+                                                FileTransferStatus.SYNCED,
+                                                FileTransferStatus.UPLOADED -> SuccessGreen
+                                                FileTransferStatus.FAILED -> DangerRed
+                                                else -> SteelBlue
+                                            }
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (transfer.status == FileTransferStatus.FAILED || transfer.status == FileTransferStatus.RETRY_SCHEDULED) {
+                                            TextButton(onClick = {
+                                                val uid = actorUserId ?: return@TextButton
+                                                scope.launch {
+                                                    when (val r = fileTransferManager?.retryTransfer(uid, transfer.id)) {
+                                                        is LmsResult.Success -> onFeedback("Attachment retry queued.", false)
+                                                        is LmsResult.Failure -> onFeedback(r.message, true)
+                                                        null -> Unit
+                                                    }
+                                                }
+                                            }) { Text("Retry") }
+                                        }
+                                        if (transfer.status != FileTransferStatus.UPLOADING) {
+                                            TextButton(onClick = {
+                                                val uid = actorUserId ?: return@TextButton
+                                                scope.launch {
+                                                    fileTransferManager?.cancelOrDeleteTransfer(uid, transfer.id, deleteRemote = false)
+                                                    onFeedback("Removed queued attachment.", false)
+                                                }
+                                            }) { Text("Remove", color = DangerRed) }
+                                        }
+                                    }
+                                }
+                                if (transfer.status == FileTransferStatus.UPLOADING) {
+                                    LinearProgressIndicator(
+                                        progress = { transfer.progress.coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                transfer.lastErrorMessage?.takeIf { it.isNotBlank() }?.let { err ->
+                                    Text(err, style = MaterialTheme.typography.labelSmall, color = DangerRed)
+                                }
+                            }
                         }
                     }
                 }
@@ -356,17 +564,66 @@ private fun AssignmentCard(
                     Text("No submissions received yet.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                 } else {
                     allSubs.forEach { sub ->
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(sub.userEmail, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
-                                Text(sub.submissionText.ifBlank { sub.attachmentUrl.orEmpty() }, maxLines = 2, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                                Text("${sub.status.uppercase()}${sub.score?.let { " • $it/${assignment.maxScore}" } ?: ""}", style = MaterialTheme.typography.labelSmall, color = SteelBlue)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(sub.userEmail, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                                    Text(sub.submissionText.ifBlank { sub.attachmentUrl.orEmpty() }, maxLines = 2, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                    sub.attachmentName?.takeIf { it.isNotBlank() }?.let { att ->
+                                        Text("File: $att", style = MaterialTheme.typography.labelSmall, color = NavyAbyss)
+                                    }
+                                    Text("${sub.status.uppercase()}${sub.score?.let { " • $it/${assignment.maxScore}" } ?: ""}", style = MaterialTheme.typography.labelSmall, color = SteelBlue)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (fileTransferManager != null && !sub.attachmentUrl.isNullOrBlank()) {
+                                        TextButton(
+                                            enabled = downloadingSubmissionId != sub.id,
+                                            onClick = {
+                                                val uid = actorUserId.orEmpty()
+                                                val parsed = parseStorageReference(sub.attachmentUrl)
+                                                downloadingSubmissionId = sub.id
+                                                downloadProgress = 0f
+                                                scope.launch {
+                                                    try {
+                                                        val targetDir = File(context.cacheDir, "submission_downloads")
+                                                        when (
+                                                            val res = fileTransferManager.downloadFile(
+                                                                ownerUserId = uid,
+                                                                bucket = parsed?.first,
+                                                                objectPath = parsed?.second,
+                                                                fileName = sub.attachmentName ?: "submission_${sub.id}",
+                                                                targetDir = targetDir,
+                                                                onProgress = { p -> downloadProgress = p }
+                                                            )
+                                                        ) {
+                                                            is LmsResult.Success -> onFeedback("Downloaded ${res.data.name}", false)
+                                                            is LmsResult.Failure -> onFeedback(res.message, true)
+                                                        }
+                                                    } finally {
+                                                        downloadingSubmissionId = null
+                                                    }
+                                                }
+                                            }
+                                        ) {
+                                            Text(if (downloadingSubmissionId == sub.id) "Downloading..." else "Download")
+                                        }
+                                    }
+                                    TextButton(onClick = { gradingTarget = sub }) { Text("Grade") }
+                                }
                             }
-                            TextButton(onClick = { gradingTarget = sub }) { Text("Grade") }
+                            if (downloadingSubmissionId == sub.id) {
+                                LinearProgressIndicator(
+                                    progress = { downloadProgress.coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
                     }
                 }
@@ -406,3 +663,20 @@ private fun AssignmentCard(
         )
     }
 }
+
+private fun parseStorageReference(url: String?): Pair<String, String>? {
+    if (url.isNullOrBlank()) return null
+    val marker = "/storage/v1/object/"
+    val idx = url.indexOf(marker)
+    if (idx < 0) return null
+    val rest = url.substring(idx + marker.length).trimStart('/')
+    val parts = rest.split('/', limit = 3)
+    return when {
+        parts.size == 3 && (parts[0] == "authenticated" || parts[0] == "public" || parts[0] == "sign") ->
+            parts[1] to parts[2]
+        parts.size >= 2 ->
+            parts[0] to rest.substringAfter('/')
+        else -> null
+    }
+}
+

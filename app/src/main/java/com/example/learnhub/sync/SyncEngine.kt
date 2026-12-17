@@ -882,6 +882,10 @@ class SyncEngine(
                 resourceType = payload.resourceType,
                 url = payload.url,
                 mimeType = payload.mimeType,
+                storageBucket = payload.storageBucket,
+                storagePath = payload.storagePath,
+                fileName = payload.fileName,
+                fileSizeBytes = payload.fileSizeBytes,
                 sortOrder = payload.sortOrder
             )
         )
@@ -1128,6 +1132,10 @@ class SyncEngine(
                         submissionText = payload.submissionText,
                         attachmentUrl = payload.attachmentUrl,
                         attachmentName = payload.attachmentName,
+                        attachmentBucket = payload.attachmentBucket,
+                        attachmentPath = payload.attachmentPath,
+                        attachmentMimeType = payload.attachmentMimeType,
+                        attachmentSizeBytes = payload.attachmentSizeBytes,
                         status = payload.status
                     )
                 )
@@ -1149,6 +1157,10 @@ class SyncEngine(
                         submissionText = payload.submissionText,
                         attachmentUrl = payload.attachmentUrl,
                         attachmentName = payload.attachmentName,
+                        attachmentBucket = payload.attachmentBucket,
+                        attachmentPath = payload.attachmentPath,
+                        attachmentMimeType = payload.attachmentMimeType,
+                        attachmentSizeBytes = payload.attachmentSizeBytes,
                         status = payload.status,
                         clientRequestId = payload.clientRequestId
                     )
