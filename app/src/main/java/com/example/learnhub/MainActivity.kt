@@ -57,6 +57,10 @@ import com.example.learnhub.lms.CourseCatalogRepository
 import com.example.learnhub.lms.CurriculumRepository
 import com.example.learnhub.lms.CurriculumSeeder
 import com.example.learnhub.lms.EnrollmentRepository
+import androidx.compose.runtime.collectAsState
+import com.example.learnhub.config.RemoteConfigManager
+import com.example.learnhub.ui.system.ForceUpdateScreen
+import com.example.learnhub.ui.system.MaintenanceModeScreen
 import com.example.learnhub.lms.LearningDashboardRepository
 import com.example.learnhub.lms.LmsAuthorization
 import com.example.learnhub.lms.LmsResult
@@ -770,8 +774,30 @@ fun LearnHubApp(
         mutableStateOf<String?>(null)
     }
 
-    // Connect to the Room database
     val context = LocalContext.current
+
+    val remoteConfigState by RemoteConfigManager.config.collectAsState()
+    val isMaintenance = remoteConfigState.isMaintenanceMode
+    val isForceUpdate = RemoteConfigManager.isForceUpdateRequired()
+
+    if (isMaintenance) {
+        MaintenanceModeScreen(message = remoteConfigState.forceUpdateMessage)
+        return
+    }
+
+    if (isForceUpdate) {
+        ForceUpdateScreen(
+            message = remoteConfigState.forceUpdateMessage,
+            onUpdateClick = {
+                val intent = Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://play.google.com/store/apps/details?id=${context.packageName}")
+                )
+                runCatching { context.startActivity(intent) }
+            }
+        )
+        return
+    }
 
     val notificationPermissionLauncher =
         rememberLauncherForActivityResult(
@@ -1006,6 +1032,10 @@ fun LearnHubApp(
 
         // Register Android notification channel
         NotificationHelper.createNotificationChannel(context)
+
+        // Fetch remote config (min supported version, maintenance mode, feature flags)
+        val supabaseClient = runCatching { SupabaseClientProvider.client }.getOrNull()
+        RemoteConfigManager.fetchRemoteConfig(supabaseClient, context)
 
         // Seed sample courses first so sample announcements link to the Android course UUID
         if (seedSampleDataOnLaunch) {

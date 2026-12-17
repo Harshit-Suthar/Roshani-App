@@ -2,6 +2,7 @@ package com.example.learnhub
 
 import android.app.Application
 import android.os.StrictMode
+import com.example.learnhub.config.RemoteConfigManager
 import com.example.learnhub.observability.AnalyticsManager
 import com.example.learnhub.observability.LearnHubLogger
 import com.example.learnhub.sync.SyncServiceLocator
@@ -14,6 +15,7 @@ class LearnHubApplication : Application() {
         SupabaseClientProvider.initialize(this)
         SyncServiceLocator.initialize(this)
         AnalyticsManager.initialize(this)
+        RemoteConfigManager.initialize(this)
     }
 
     private fun setupStrictMode() {
