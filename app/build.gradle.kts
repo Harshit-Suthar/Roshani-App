@@ -48,6 +48,8 @@ fun extractSupabaseProjectRef(rawUrl: String): String {
 val dotEnvValues: Map<String, String> = parseDotEnv(rootProject.layout.projectDirectory.file(".env"))
 val stagingDotEnvValues: Map<String, String> =
     parseDotEnv(rootProject.layout.projectDirectory.file(".env.staging"))
+val keystoreProperties: Map<String, String> =
+    parseDotEnv(rootProject.layout.projectDirectory.file("keystore.properties"))
 
 fun resolveDefaultEnvVar(name: String): String =
     dotEnvValues[name] ?: providers.environmentVariable(name).orNull.orEmpty()
@@ -55,6 +57,10 @@ fun resolveDefaultEnvVar(name: String): String =
 fun resolveStagingEnvVar(name: String, processFallback: String): String =
     stagingDotEnvValues[name]?.takeIf { it.isNotBlank() }
         ?: providers.environmentVariable(processFallback).orNull.orEmpty()
+
+fun resolveKeystoreProp(name: String): String =
+    keystoreProperties[name]?.takeIf { it.isNotBlank() }
+        ?: providers.environmentVariable(name).orNull.orEmpty()
 
 val defaultSupabaseUrl = resolveDefaultEnvVar("SUPABASE_URL")
 val defaultSupabaseKey = resolveDefaultEnvVar("SUPABASE_PUBLISHABLE_KEY")
@@ -85,6 +91,17 @@ val detectedForbiddenStagingKeys = stagingDotEnvValues.keys.intersect(forbiddenS
 
 val envVersionCode = providers.environmentVariable("VERSION_CODE").orNull?.toIntOrNull() ?: 1
 val envVersionName = providers.environmentVariable("VERSION_NAME").orNull.orEmpty().ifBlank { "1.0.0" }
+
+val ksPath = resolveKeystoreProp("KEYSTORE_FILE").ifBlank { "release.keystore" }
+val ksFile = rootProject.file(ksPath)
+val ksStorePass = resolveKeystoreProp("KEYSTORE_PASSWORD")
+val ksKeyAlias = resolveKeystoreProp("KEY_ALIAS")
+val ksKeyPass = resolveKeystoreProp("KEY_PASSWORD")
+
+val isReleaseSigningConfigured = ksFile.exists() &&
+    ksStorePass.isNotBlank() &&
+    ksKeyAlias.isNotBlank() &&
+    ksKeyPass.isNotBlank()
 
 android {
     namespace = "com.example.learnhub"
@@ -118,12 +135,11 @@ android {
 
     signingConfigs {
         create("release") {
-            val keystoreFile = rootProject.file("release.keystore")
-            if (keystoreFile.exists()) {
-                storeFile = keystoreFile
-                storePassword = providers.environmentVariable("KEYSTORE_PASSWORD").orNull ?: ""
-                keyAlias = providers.environmentVariable("KEY_ALIAS").orNull ?: ""
-                keyPassword = providers.environmentVariable("KEY_PASSWORD").orNull ?: ""
+            if (isReleaseSigningConfigured) {
+                storeFile = ksFile
+                storePassword = ksStorePass
+                keyAlias = ksKeyAlias
+                keyPassword = ksKeyPass
             }
         }
     }
@@ -136,11 +152,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            val keystoreFile = rootProject.file("release.keystore")
-            if (keystoreFile.exists() && providers.environmentVariable("KEYSTORE_PASSWORD").orNull != null) {
+            if (isReleaseSigningConfigured) {
                 signingConfig = signingConfigs.getByName("release")
             } else {
-                signingConfig = signingConfigs.getByName("debug")
+                throw IllegalStateException(
+                    "Release build refused: Signing properties (KEYSTORE_FILE, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) or keystore file are missing. Debug-key fallback is disabled for release."
+                )
             }
         }
         create("staging") {
@@ -259,4 +276,5 @@ dependencies {
     androidTestImplementation(libs.androidx.work.testing)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation("com.squareup.leakcanary:leakcanary-android:2.14")
 }

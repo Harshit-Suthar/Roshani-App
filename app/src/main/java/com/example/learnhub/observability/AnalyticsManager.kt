@@ -1,12 +1,36 @@
 package com.example.learnhub.observability
 
+import android.content.Context
+import android.content.SharedPreferences
+
 /**
- * Opt-in, privacy-compliant event analytics manager for LearnHub.
+ * Privacy-first, opt-in event analytics manager for LearnHub.
+ * Defaults to OFF (false) until explicit user opt-in consent is recorded.
  */
 object AnalyticsManager {
 
+    private const val PREFS_NAME = "learnhub_privacy_prefs"
+    private const val KEY_ANALYTICS_CONSENT = "analytics_opt_in_consent"
+
     @Volatile
-    var isAnalyticsEnabled: Boolean = true
+    var isAnalyticsEnabled: Boolean = false
+        private set
+
+    fun initialize(context: Context) {
+        val prefs = getPrefs(context)
+        isAnalyticsEnabled = prefs.getBoolean(KEY_ANALYTICS_CONSENT, false)
+        LearnHubLogger.i("Analytics", "Initialized analytics consent state: isEnabled=$isAnalyticsEnabled")
+    }
+
+    fun setConsent(context: Context, consentGiven: Boolean) {
+        isAnalyticsEnabled = consentGiven
+        getPrefs(context).edit().putBoolean(KEY_ANALYTICS_CONSENT, consentGiven).apply()
+        LearnHubLogger.i("Analytics", "User analytics consent updated: consentGiven=$consentGiven")
+    }
+
+    fun hasUserConsented(context: Context): Boolean {
+        return getPrefs(context).getBoolean(KEY_ANALYTICS_CONSENT, false)
+    }
 
     fun logEvent(eventName: String, params: Map<String, String> = emptyMap()) {
         if (!isAnalyticsEnabled) return
@@ -24,5 +48,9 @@ object AnalyticsManager {
 
     fun logAssignmentSubmission(assignmentId: String, status: String) {
         logEvent("assignment_submission", mapOf("assignment_id" to assignmentId, "status" to status))
+    }
+
+    private fun getPrefs(context: Context): SharedPreferences {
+        return context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 }

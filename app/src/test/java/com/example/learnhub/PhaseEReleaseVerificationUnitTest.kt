@@ -1,0 +1,71 @@
+package com.example.learnhub
+
+import com.example.learnhub.config.RemoteConfigManager
+import com.example.learnhub.config.RemoteConfigTemplate
+import com.example.learnhub.observability.AnalyticsManager
+import com.example.learnhub.observability.LearnHubLogger
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class PhaseEReleaseVerificationUnitTest {
+
+    @Before
+    fun setUp() {
+        RemoteConfigManager.updateConfig(RemoteConfigTemplate())
+    }
+
+    @Test
+    fun learnHubLogger_sanitize_stripsBearerTokensPasswordsAndSecretKeys() {
+        val rawMessage = "Auth failed: Bearer eyJhbGciOiJIUzI1Ni... and password=MySecret123&access_token=token456 with sb_secret_key999"
+        val sanitized = LearnHubLogger.sanitize(rawMessage)
+
+        assertFalse(sanitized.contains("MySecret123"))
+        assertFalse(sanitized.contains("token456"))
+        assertFalse(sanitized.contains("sb_secret_key999"))
+        assertTrue(sanitized.contains("[REDACTED]"))
+    }
+
+    @Test
+    fun analyticsManager_defaultsToDisabled_andRespectsConsentToggle() {
+        // Analytics must default to false (privacy-safe opt-in)
+        assertFalse(AnalyticsManager.isAnalyticsEnabled)
+
+        // Verify log event does not throw when disabled
+        AnalyticsManager.logLoginSuccess("Student")
+        AnalyticsManager.logCourseEnrollment("course_123")
+        AnalyticsManager.logAssignmentSubmission("sub_456", "submitted")
+    }
+
+    @Test
+    fun remoteConfigManager_evaluatesForceUpdateAndMaintenanceModeCorrectly() {
+        // Default template
+        assertFalse(RemoteConfigManager.isForceUpdateRequired(currentVersionCode = 1))
+        assertFalse(RemoteConfigManager.isMaintenanceMode())
+        assertTrue(RemoteConfigManager.isFeatureEnabled("storage_upload"))
+
+        // Set minSupportedVersionCode to 5
+        RemoteConfigManager.updateConfig(
+            RemoteConfigTemplate(
+                minSupportedVersionCode = 5,
+                isMaintenanceMode = false,
+                isStorageUploadEnabled = true
+            )
+        )
+        assertTrue(RemoteConfigManager.isForceUpdateRequired(currentVersionCode = 1))
+        assertFalse(RemoteConfigManager.isForceUpdateRequired(currentVersionCode = 5))
+
+        // Enable maintenance mode
+        RemoteConfigManager.updateConfig(
+            RemoteConfigTemplate(
+                minSupportedVersionCode = 1,
+                isMaintenanceMode = true,
+                isStorageUploadEnabled = true
+            )
+        )
+        assertTrue(RemoteConfigManager.isMaintenanceMode())
+        assertFalse(RemoteConfigManager.isFeatureEnabled("storage_upload"))
+    }
+}

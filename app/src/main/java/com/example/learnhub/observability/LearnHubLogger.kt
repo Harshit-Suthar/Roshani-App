@@ -17,31 +17,35 @@ object LearnHubLogger {
 
     fun d(tag: String = DEFAULT_TAG, message: String) {
         if (isDebugMode) {
-            Log.d(tag, sanitize(message))
+            runCatching { Log.d(tag, sanitize(message)) }
         }
     }
 
     fun i(tag: String = DEFAULT_TAG, message: String) {
         if (isDebugMode) {
-            Log.i(tag, sanitize(message))
+            runCatching { Log.i(tag, sanitize(message)) }
         }
     }
 
     fun w(tag: String = DEFAULT_TAG, message: String, throwable: Throwable? = null) {
         val cleanMsg = sanitize(message)
-        if (throwable != null) {
-            Log.w(tag, cleanMsg, throwable)
-        } else {
-            Log.w(tag, cleanMsg)
+        runCatching {
+            if (throwable != null) {
+                Log.w(tag, cleanMsg, throwable)
+            } else {
+                Log.w(tag, cleanMsg)
+            }
         }
     }
 
     fun e(tag: String = DEFAULT_TAG, message: String, throwable: Throwable? = null) {
         val cleanMsg = sanitize(message)
-        if (throwable != null) {
-            Log.e(tag, cleanMsg, throwable)
-        } else {
-            Log.e(tag, cleanMsg)
+        runCatching {
+            if (throwable != null) {
+                Log.e(tag, cleanMsg, throwable)
+            } else {
+                Log.e(tag, cleanMsg)
+            }
         }
         reportNonFatal(cleanMsg, throwable)
     }
@@ -52,7 +56,7 @@ object LearnHubLogger {
     fun reportNonFatal(message: String, throwable: Throwable? = null) {
         // Plug-in point for Crashlytics / Sentry / Analytics
         if (isDebugMode) {
-            Log.d(DEFAULT_TAG, "[Observability Non-Fatal]: $message", throwable)
+            runCatching { Log.d(DEFAULT_TAG, "[Observability Non-Fatal]: $message", throwable) }
         }
     }
 

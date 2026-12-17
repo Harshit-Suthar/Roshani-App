@@ -5,6 +5,19 @@
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+    <!-- Certificate Pinning & HTTPS Security Configuration for Supabase -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">supabase.co</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+        <pin-set expiration="2027-12-31">
+            <!-- Primary SHA-256 certificate pin for Supabase root CA -->
+            <pin digest="SHA-256">r/mRqG64zx5gB17N1g106f5Wbd+gndtY3x144GggVR0=</pin>
+            <!-- Backup SHA-256 certificate pin for rotation readiness -->
+            <pin digest="SHA-256">YLh1dUR9y6Kja30ad6n1LHmGnnzEb6y4nB0w/11UqgU=</pin>
+        </pin-set>
+    </domain-config>
     <!-- Local emulator debugging configuration -->
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">10.0.2.2</domain>

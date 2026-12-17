@@ -20,3 +20,9 @@ hs_err_pid*.log
 !.env.example
 !.env.staging.example
 supabase/.temp/
+*.keystore
+*.jks
+*.p12
+*.key
+release.properties
+keystore.properties
