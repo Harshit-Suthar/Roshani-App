@@ -5,6 +5,7 @@ import io.github.jan.supabase.auth.user.UserInfo
 import io.github.jan.supabase.auth.user.UserSession
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.android.Android
+import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -137,6 +138,9 @@ sealed interface BackendCallResult<out T> {
 }
 
 interface BackendAuthSecurityService {
+    suspend fun isGoogleOAuthEnabled(): BackendCallResult<Boolean> =
+        BackendCallResult.Success(true)
+
     suspend fun initGoogleOAuth(
         redirectUri: String,
         clientNonce: String,
@@ -270,6 +274,60 @@ class SupabaseEdgeSecurityService(
         val targetUserId: String,
         val newRole: String
     )
+
+    @Serializable
+    private data class SupabaseAuthSettingsResponse(
+        val external: SupabaseExternalProvidersDto? = null
+    )
+
+    @Serializable
+    private data class SupabaseExternalProvidersDto(
+        val google: Boolean = false
+    )
+
+    override suspend fun isGoogleOAuthEnabled(): BackendCallResult<Boolean> =
+        withContext(Dispatchers.IO) {
+            val baseUrl = supabaseUrlProvider().trimEnd('/')
+            val publishableKey = publishableKeyProvider()
+            val validationError = runCatching {
+                com.example.learnhub.SupabaseEnvironment.validateClientConfig(
+                    appEnv = BuildConfig.APP_ENV,
+                    projectRef = BuildConfig.SUPABASE_PROJECT_REF,
+                    supabaseUrl = baseUrl,
+                    publishableKey = publishableKey
+                )
+            }.exceptionOrNull()
+            if (validationError != null) {
+                return@withContext BackendCallResult.Unavailable(
+                    validationError.message ?: "Supabase configuration is invalid."
+                )
+            }
+
+            try {
+                val response = httpClient.get("$baseUrl/auth/v1/settings") {
+                    header("apikey", publishableKey)
+                }
+                val raw = response.bodyAsText()
+                val status = response.status.value
+                if (status in 200..299) {
+                    val parsed = json.decodeFromString(
+                        SupabaseAuthSettingsResponse.serializer(),
+                        raw
+                    )
+                    BackendCallResult.Success(parsed.external?.google == true)
+                } else {
+                    BackendCallResult.Rejected(
+                        httpStatus = status,
+                        code = "AUTH_SETTINGS_UNAVAILABLE",
+                        message = "Unable to inspect Supabase Auth provider settings ($status)."
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                BackendCallResult.Unavailable(e.message ?: "Network unavailable.")
+            }
+        }
 
     override suspend fun initGoogleOAuth(
         redirectUri: String,

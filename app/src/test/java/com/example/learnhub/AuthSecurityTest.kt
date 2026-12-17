@@ -19,6 +19,7 @@ import com.example.learnhub.auth.EmailOtpManager
 import com.example.learnhub.auth.EncryptedSessionManager
 import com.example.learnhub.auth.GoogleOAuthGateway
 import com.example.learnhub.auth.GoogleOAuthManager
+import com.example.learnhub.auth.GoogleOAuthProviderDisabledException
 import com.example.learnhub.auth.GoogleOAuthResult
 import com.example.learnhub.auth.HmacCsrfTokenCodec
 import com.example.learnhub.auth.HmacSha256Signer
@@ -184,6 +185,8 @@ class AuthSecurityTest {
     )
 
     private class FakeBackendSecurityService : BackendAuthSecurityService {
+        var googleProviderEnabled = true
+        var unavailableAuthSettings = false
         var unavailableOAuthInit = false
         var unavailableOAuthCallback = false
         var failOAuthCallbackAsRejected = false
@@ -205,6 +208,13 @@ class AuthSecurityTest {
         val verifiedOAuthAccessTokens = mutableListOf<String>()
         var issuedState: String = "signed-payload.valid-hmac"
         var expiresAtMs: Long = Long.MAX_VALUE
+
+        override suspend fun isGoogleOAuthEnabled(): BackendCallResult<Boolean> {
+            if (unavailableAuthSettings) {
+                return BackendCallResult.Unavailable("Auth settings endpoint unreachable.")
+            }
+            return BackendCallResult.Success(googleProviderEnabled)
+        }
 
         override suspend fun initGoogleOAuth(
             redirectUri: String,
@@ -596,6 +606,50 @@ class AuthSecurityTest {
         assertTrue(callbackUnavailableRes is GoogleOAuthResult.Failure)
         assertEquals("OAUTH_BACKEND_UNAVAILABLE", (callbackUnavailableRes as GoogleOAuthResult.Failure).code)
         assertEquals(1, localSignOuts)
+    }
+
+    @Test
+    fun googleOAuth_preflightBlocksLaunchWhenGoogleProviderDisabledOrSettingsUnavailable() = runBlocking {
+        val now = 1_700_000_000_000L
+        val storage = InMemoryKeyValueStorage()
+        val csrfManager = OAuthCsrfStateManager(storage = storage, clock = { now })
+        val backend = FakeBackendSecurityService()
+        val gateway = object : GoogleOAuthGateway {
+            override fun buildSupabaseGoogleAuthorizeUrl(redirectToWithState: String): String =
+                "https://auth.example.com?redirect_to=$redirectToWithState&code_challenge=$testPkceChallenge"
+
+            override suspend fun exchangePkceCodeForSession(code: String): UserSession =
+                buildSession("u", "u@learnhub.com", "a", "r")
+
+            override suspend fun signInWithIdToken(idToken: String, nonce: String?): UserSession =
+                buildSession("u", "u@learnhub.com", "a", "r")
+        }
+        val manager = GoogleOAuthManager(csrfManager, backend, gateway)
+
+        backend.googleProviderEnabled = false
+        var disabledThrown = false
+        try {
+            manager.prepareGoogleOAuthLaunch()
+        } catch (_: GoogleOAuthProviderDisabledException) {
+            disabledThrown = true
+        }
+        assertTrue("Disabled Google provider must fail before opening browser", disabledThrown)
+        assertNull("initGoogleOAuth must not run when Google provider is disabled", backend.lastCodeChallenge)
+        assertNull(
+            "CSRF state must not be stored when Google provider is disabled",
+            storage.getString("pending_oauth_csrf_request")
+        )
+
+        backend.googleProviderEnabled = true
+        backend.unavailableAuthSettings = true
+        var unavailableThrown = false
+        try {
+            manager.prepareGoogleOAuthLaunch()
+        } catch (_: SecurityException) {
+            unavailableThrown = true
+        }
+        assertTrue("Auth settings unavailability must fail closed", unavailableThrown)
+        assertNull(backend.lastCodeChallenge)
     }
 
     @Test

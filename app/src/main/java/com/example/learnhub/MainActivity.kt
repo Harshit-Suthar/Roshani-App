@@ -16,6 +16,7 @@ import com.example.learnhub.auth.AuthRoles
 import com.example.learnhub.auth.BruteForceLockoutManager
 import com.example.learnhub.auth.EmailOtpManager
 import com.example.learnhub.auth.GoogleOAuthManager
+import com.example.learnhub.auth.GoogleOAuthProviderDisabledException
 import com.example.learnhub.auth.GoogleOAuthResult
 import com.example.learnhub.auth.LearnHubAuthRepository
 import com.example.learnhub.auth.OAuthCallbackParams
@@ -1474,6 +1475,13 @@ fun LearnHubApp(
                             context.startActivity(browserIntent)
                         } catch (ce: CancellationException) {
                             throw ce
+                        } catch (e: GoogleOAuthProviderDisabledException) {
+                            val msg = e.message
+                                ?: "Google Sign-In is not enabled yet. Please use Email & Password or Email OTP."
+                            authStatusMessage = msg
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                            }
                         } catch (e: Exception) {
                             val msg = formatAuthErrorMessage(
                                 prefix = "Google Sign-In failed",

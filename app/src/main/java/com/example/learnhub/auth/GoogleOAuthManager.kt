@@ -96,6 +96,8 @@ sealed interface GoogleOAuthResult {
     ) : GoogleOAuthResult
 }
 
+class GoogleOAuthProviderDisabledException(message: String) : SecurityException(message)
+
 interface GoogleOAuthGateway {
     fun buildSupabaseGoogleAuthorizeUrl(redirectToWithState: String): String
     fun preparePkceOAuth(redirectToWithState: String): PreparedPkceOAuth {
@@ -179,6 +181,26 @@ class GoogleOAuthManager(
 ) {
 
     suspend fun prepareGoogleOAuthLaunch(): OAuthLaunchRequest {
+        when (val providerStatus = backendSecurityService.isGoogleOAuthEnabled()) {
+            is BackendCallResult.Success -> {
+                if (!providerStatus.data) {
+                    throw GoogleOAuthProviderDisabledException(
+                        "Google Sign-In is not enabled in Supabase yet. Enable the Google provider in Supabase Dashboard, or sign in with Email & Password or Email OTP."
+                    )
+                }
+            }
+            is BackendCallResult.Rejected -> {
+                throw SecurityException(
+                    "Unable to verify Google Sign-In availability: ${providerStatus.message}"
+                )
+            }
+            is BackendCallResult.Unavailable -> {
+                throw SecurityException(
+                    "OAuth initialization failed closed: security backend unavailable (${providerStatus.message})."
+                )
+            }
+        }
+
         val pkcePrepared = oAuthGateway.preparePkceOAuth(redirectUri)
         val codeChallenge = pkcePrepared.codeChallenge?.trim().orEmpty()
         if (!PKCE_CHALLENGE_REGEX.matches(codeChallenge)) {
