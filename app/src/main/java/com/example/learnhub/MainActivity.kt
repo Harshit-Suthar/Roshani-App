@@ -2638,7 +2638,7 @@ fun LearnHubApp(
                             currentScreen = "enhancedLessonViewer"
                         }
                     },
-                    onBack = { currentScreen = "courseManagement" }
+                    onBack = { currentScreen = phase3ReturnScreen }
                 )
             } ?: LaunchedEffect(Unit) { currentScreen = "courseManagement" }
         }
@@ -2856,7 +2856,35 @@ fun LearnHubApp(
                 FacultyWorkspaceScreen(
                     viewModel = facultyWorkspaceViewModel,
                     onBack = { currentScreen = "dashboard" },
-                    onUnauthorized = { currentScreen = "dashboard" }
+                    onUnauthorized = { currentScreen = "dashboard" },
+                    onOpenCourseCurriculum = { courseId ->
+                        scope.launch {
+                            if (currentSupabaseUserId.isNotBlank()) {
+                                syncEngine.pullCourseContent(courseId, currentSupabaseUserId)
+                            }
+                            val course = allCoursesForManagement.firstOrNull { it.id == courseId }
+                                ?: database.courseDao().getCourseByIdOnce(courseId)
+                            if (course != null) {
+                                selectedManagedCourse = course
+                                phase3ReturnScreen = "facultyWorkspace"
+                                currentScreen = "curriculumManagement"
+                            }
+                        }
+                    },
+                    onOpenCourseAssignments = { courseId ->
+                        scope.launch {
+                            if (currentSupabaseUserId.isNotBlank()) {
+                                syncEngine.pullCourseContent(courseId, currentSupabaseUserId)
+                            }
+                            val course = allCoursesForManagement.firstOrNull { it.id == courseId }
+                                ?: database.courseDao().getCourseByIdOnce(courseId)
+                            if (course != null) {
+                                selectedManagedCourse = course
+                                phase3ReturnScreen = "facultyWorkspace"
+                                currentScreen = "assignments"
+                            }
+                        }
+                    }
                 )
             } else {
                 LaunchedEffect(Unit) {

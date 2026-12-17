@@ -199,7 +199,7 @@ class FileTransferManager(
                 attachmentName = draft.originalFileName,
                 status = subStatus,
                 updatedAt = now,
-                syncStatus = SyncStatus.PENDING_UPLOAD
+                syncStatus = if (existing.syncStatus == SyncStatus.LOCAL_ONLY) SyncStatus.LOCAL_ONLY else SyncStatus.PENDING_UPLOAD
             )
         } else {
             AssignmentSubmissionEntity(
@@ -213,7 +213,7 @@ class FileTransferManager(
                 status = subStatus,
                 submittedAt = now,
                 updatedAt = now,
-                syncStatus = SyncStatus.PENDING_UPLOAD
+                syncStatus = SyncStatus.LOCAL_ONLY
             )
         }
         database.assignmentDao().upsertSubmission(submission)
@@ -440,8 +440,7 @@ class FileTransferManager(
                     val existing = database.assignmentDao()
                         .getSubmissionByIdOnce(transfer.linkedRecordId)
                         ?: return false
-                    val isCreate = existing.syncStatus == SyncStatus.LOCAL_ONLY ||
-                        existing.syncStatus == SyncStatus.PENDING_UPLOAD
+                    val isCreate = existing.syncStatus == SyncStatus.LOCAL_ONLY
                     val updated = existing.copy(
                         attachmentUrl = receipt.canonicalReferenceUrl,
                         attachmentName = transfer.originalFileName,
