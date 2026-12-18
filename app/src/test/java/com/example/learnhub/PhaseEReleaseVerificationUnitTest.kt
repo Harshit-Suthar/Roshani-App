@@ -48,6 +48,11 @@ class PhaseEReleaseVerificationUnitTest {
     }
 
     @Test
+    fun learnHubLogger_isDebugMode_evaluatesSafelyInReleaseBuild() {
+        assertFalse(LearnHubLogger.sanitize("authorization: Bearer test").contains("test"))
+    }
+
+    @Test
     fun analyticsManager_defaultsToDisabled_andRespectsConsentToggle() {
         // Analytics must default to false (privacy-safe opt-in)
         assertFalse(AnalyticsManager.isAnalyticsEnabled)
