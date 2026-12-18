@@ -5,7 +5,9 @@ import com.example.learnhub.config.RemoteConfigTemplate
 import com.example.learnhub.observability.AnalyticsManager
 import com.example.learnhub.observability.CrashReporter
 import com.example.learnhub.observability.LearnHubLogger
+import com.example.learnhub.observability.ProductionCrashReporter
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -75,6 +77,39 @@ class PhaseEReleaseVerificationUnitTest {
 
         LearnHubLogger.setCrashlyticsConsent(false)
         assertFalse(testReporter.isEnabled)
+    }
+
+    @Test
+    fun productionCrashReporter_respectsConsent_andBuffersSanitizedLogsAndExceptions() {
+        val prodReporter = ProductionCrashReporter()
+        assertFalse(prodReporter.isConsentEnabled())
+
+        // Ignored when consent is disabled
+        prodReporter.log("Unsanitized password=SuperSecret123")
+        prodReporter.recordException(RuntimeException("Fatal error password=Secret456"))
+
+        assertTrue(prodReporter.getBreadcrumbs().isEmpty())
+        assertTrue(prodReporter.getRecordedExceptions().isEmpty())
+
+        // Enable consent
+        prodReporter.setCollectionEnabled(true)
+        assertTrue(prodReporter.isConsentEnabled())
+
+        prodReporter.log("User login Bearer token123456789")
+        prodReporter.recordException(RuntimeException("Crash with access_token=secret_tok_999"))
+
+        assertEquals(1, prodReporter.getBreadcrumbs().size)
+        assertTrue(prodReporter.getBreadcrumbs()[0].contains("Bearer [REDACTED]"))
+        assertFalse(prodReporter.getBreadcrumbs()[0].contains("token123456789"))
+
+        assertEquals(1, prodReporter.getRecordedExceptions().size)
+        assertTrue(prodReporter.getRecordedExceptions()[0].message!!.contains("access_token=[REDACTED]"))
+
+        // Disable consent clears buffer
+        prodReporter.setCollectionEnabled(false)
+        assertFalse(prodReporter.isConsentEnabled())
+        assertTrue(prodReporter.getBreadcrumbs().isEmpty())
+        assertTrue(prodReporter.getRecordedExceptions().isEmpty())
     }
 
     @Test
