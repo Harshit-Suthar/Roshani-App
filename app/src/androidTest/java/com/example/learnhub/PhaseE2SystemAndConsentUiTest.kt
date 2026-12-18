@@ -3,11 +3,14 @@ package com.example.learnhub
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.learnhub.data.UserEntity
 import com.example.learnhub.ui.system.ForceUpdateScreen
 import com.example.learnhub.ui.system.MaintenanceModeScreen
 import com.example.learnhub.ui.theme.LearnHubTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,6 +39,33 @@ class PhaseE2SystemAndConsentUiTest {
     }
 
     @Test
+    fun loginScreen_successfulLoginTriggersCallback() {
+        var submittedEmail = ""
+        var submittedPass = ""
+
+        composeRule.setContent {
+            LearnHubTheme {
+                LoginScreen(
+                    onLogin = { email, pass ->
+                        submittedEmail = email
+                        submittedPass = pass
+                    },
+                    onRegister = {},
+                    isLoading = false,
+                    statusMessage = null
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Email Address").performTextInput("student@learnhub.test")
+        composeRule.onNodeWithText("Password").performTextInput("password123")
+        composeRule.onNodeWithText("Sign In").performClick()
+
+        assertEquals("student@learnhub.test", submittedEmail)
+        assertEquals("password123", submittedPass)
+    }
+
+    @Test
     fun loginScreen_rendersStatusMessageOnFailure() {
         composeRule.setContent {
             LearnHubTheme {
@@ -49,6 +79,31 @@ class PhaseE2SystemAndConsentUiTest {
         }
 
         composeRule.onNodeWithText("Invalid credentials. Please try again.").assertIsDisplayed()
+    }
+
+    @Test
+    fun courseCatalogueScreen_rendersCourseListAndCards() {
+        val testCourse = Course(
+            id = "course-101",
+            title = "Android Architecture Verification",
+            instructor = "John Smith",
+            description = "Learn Jetpack Compose Architecture",
+            duration = "8 Weeks",
+            category = "PDM"
+        )
+
+        composeRule.setContent {
+            LearnHubTheme {
+                CourseCatalogueScreen(
+                    courses = listOf(testCourse),
+                    enrolledCourseIds = emptySet(),
+                    onCourseSelected = {},
+                    onBack = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Android Architecture Verification").assertIsDisplayed()
     }
 
     @Test
