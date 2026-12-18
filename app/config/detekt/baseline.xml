@@ -1,0 +1,7 @@
+<?xml version="1.0" ?>
+<baseline>
+  <Smell baselineVersion="1.23.8">
+    <Blacklist/>
+    <Whitelist/>
+  </Smell>
+</baseline>

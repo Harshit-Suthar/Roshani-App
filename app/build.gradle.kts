@@ -9,6 +9,7 @@ plugins {
     id("com.google.devtools.ksp")
     id("org.owasp.dependencycheck") version "12.1.0"
     id("io.gitlab.arturbosch.detekt") version "1.23.8"
+    id("org.jlleitschuh.gradle.ktlint") version "12.1.2"
 }
 
 val productionProjectRef = "kwglzrrtjukqjdwzcprn"
@@ -236,6 +237,12 @@ plugins.withId("org.owasp.dependencycheck") {
         failBuildOnCVSS = 7.0f
         nvd.apiKey = providers.environmentVariable("NVD_API_KEY").orNull.orEmpty()
     }
+}
+
+tasks.register("auditDependencies") {
+    group = "verification"
+    description = "Alias for dependencyCheckAnalyze vulnerability audit task."
+    dependsOn("dependencyCheckAnalyze")
 }
 
 tasks.matching { it.name.startsWith("detekt") }.configureEach {
