@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 
 /**
- * Privacy-first, opt-in event analytics manager for LearnHub.
+ * Privacy-first, opt-in event analytics & crash collection manager for LearnHub.
  * Defaults to OFF (false) until explicit user opt-in consent is recorded.
  */
 object AnalyticsManager {
@@ -19,13 +19,15 @@ object AnalyticsManager {
     fun initialize(context: Context) {
         val prefs = getPrefs(context)
         isAnalyticsEnabled = prefs.getBoolean(KEY_ANALYTICS_CONSENT, false)
-        LearnHubLogger.i("Analytics", "Initialized analytics consent state: isEnabled=$isAnalyticsEnabled")
+        LearnHubLogger.setCrashlyticsConsent(isAnalyticsEnabled)
+        LearnHubLogger.i("Analytics", "Initialized analytics & crashlytics consent state: isEnabled=$isAnalyticsEnabled")
     }
 
     fun setConsent(context: Context, consentGiven: Boolean) {
         isAnalyticsEnabled = consentGiven
         getPrefs(context).edit().putBoolean(KEY_ANALYTICS_CONSENT, consentGiven).apply()
-        LearnHubLogger.i("Analytics", "User analytics consent updated: consentGiven=$consentGiven")
+        LearnHubLogger.setCrashlyticsConsent(consentGiven)
+        LearnHubLogger.i("Analytics", "User analytics & crashlytics consent updated: consentGiven=$consentGiven")
     }
 
     fun hasUserConsented(context: Context): Boolean {

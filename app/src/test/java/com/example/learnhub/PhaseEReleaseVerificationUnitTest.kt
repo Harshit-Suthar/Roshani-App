@@ -3,12 +3,31 @@ package com.example.learnhub
 import com.example.learnhub.config.RemoteConfigManager
 import com.example.learnhub.config.RemoteConfigTemplate
 import com.example.learnhub.observability.AnalyticsManager
+import com.example.learnhub.observability.CrashReporter
 import com.example.learnhub.observability.LearnHubLogger
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+
+class TestCrashReporter : CrashReporter {
+    var isEnabled = false
+    var lastLoggedMessage: String? = null
+    var lastRecordedException: Throwable? = null
+
+    override fun recordException(throwable: Throwable) {
+        lastRecordedException = throwable
+    }
+
+    override fun log(message: String) {
+        lastLoggedMessage = message
+    }
+
+    override fun setCollectionEnabled(enabled: Boolean) {
+        isEnabled = enabled
+    }
+}
 
 class PhaseEReleaseVerificationUnitTest {
 
@@ -37,6 +56,20 @@ class PhaseEReleaseVerificationUnitTest {
         AnalyticsManager.logLoginSuccess("Student")
         AnalyticsManager.logCourseEnrollment("course_123")
         AnalyticsManager.logAssignmentSubmission("sub_456", "submitted")
+    }
+
+    @Test
+    fun crashlyticsConsent_propagatesToLoggerAndCrashReporter() {
+        val testReporter = TestCrashReporter()
+        LearnHubLogger.crashReporter = testReporter
+
+        assertFalse(testReporter.isEnabled)
+
+        LearnHubLogger.setCrashlyticsConsent(true)
+        assertTrue(testReporter.isEnabled)
+
+        LearnHubLogger.setCrashlyticsConsent(false)
+        assertFalse(testReporter.isEnabled)
     }
 
     @Test
