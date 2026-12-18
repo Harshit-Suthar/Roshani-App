@@ -51,13 +51,16 @@ jobs:
             supabase/functions/_shared/phase4_admin_faculty_test.ts
 
   android-build-and-unit-tests:
-    name: Android JVM Tests, Lint & Debug Build
+    name: Android JVM Tests, Lint, Staging Validation & Debug/Staging Build
     runs-on: ubuntu-latest
     permissions:
       contents: read
     env:
       SUPABASE_URL: https://ci-placeholder.supabase.co
       SUPABASE_PUBLISHABLE_KEY: ci-placeholder-publishable-key
+      SUPABASE_STAGING_URL: https://ci-staging-placeholder.supabase.co
+      SUPABASE_STAGING_PROJECT_REF: ci-staging-placeholder
+      SUPABASE_STAGING_PUBLISHABLE_KEY: ci-staging-placeholder-publishable-key
       NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
     steps:
       - name: Checkout repository
@@ -90,10 +93,13 @@ jobs:
       - name: Run Android Lint
         run: ./gradlew :app:lintDebug :app:lintRelease --no-daemon --stacktrace
 
+      - name: Validate Staging Configuration & Build Staging APK
+        run: ./gradlew :app:validateStagingConfig :app:assembleStaging --no-daemon --stacktrace
+
       - name: Build Android Debug & AndroidTest APKs
         run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --stacktrace
 
-      - name: Upload Android unit test and lint reports
+      - name: Upload Android unit test, lint and build reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -104,10 +110,12 @@ jobs:
             app/build/reports/lint-results-debug.*
             app/build/reports/lint-results-release.*
             app/build/outputs/apk/debug/
+            app/build/outputs/apk/staging/
 
   android-release-bundle:
     name: Android Release AAB & R8 Mapping Bundle
     runs-on: ubuntu-latest
+    if: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
     permissions:
       contents: read
     env:
@@ -132,10 +140,16 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
 
-      - name: Decode Release Keystore (if secret provided)
+      - name: Decode Release Keystore & Verify Credentials
         run: |
-          if [ -n "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > release.keystore
+          if [ -z "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" ]; then
+            echo "RELEASE BUILD ERROR: secrets.RELEASE_KEYSTORE_BASE64 is required for signed release builds."
+            exit 1
+          fi
+          echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > release.keystore
+          if [ ! -s release.keystore ]; then
+            echo "RELEASE BUILD ERROR: Decoded release.keystore is empty."
+            exit 1
           fi
 
       - name: Build Signed Release AAB & APK

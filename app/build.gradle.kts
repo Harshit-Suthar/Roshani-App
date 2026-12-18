@@ -54,18 +54,20 @@ val stagingDotEnvValues: Map<String, String> =
 val keystoreProperties: Map<String, String> =
     parseDotEnv(rootProject.layout.projectDirectory.file("keystore.properties"))
 
-fun resolveDefaultEnvVar(name: String): String = dotEnvValues[name] ?: providers.environmentVariable(name).orNull.orEmpty()
+fun resolveDefaultEnvVar(name: String): String =
+    providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }
+        ?: dotEnvValues[name].orEmpty()
 
 fun resolveStagingEnvVar(
     name: String,
     processFallback: String,
 ): String =
-    stagingDotEnvValues[name]?.takeIf { it.isNotBlank() }
-        ?: providers.environmentVariable(processFallback).orNull.orEmpty()
+    providers.environmentVariable(processFallback).orNull?.takeIf { it.isNotBlank() }
+        ?: stagingDotEnvValues[name]?.takeIf { it.isNotBlank() }.orEmpty()
 
 fun resolveKeystoreProp(name: String): String =
-    keystoreProperties[name]?.takeIf { it.isNotBlank() }
-        ?: providers.environmentVariable(name).orNull.orEmpty()
+    providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }
+        ?: keystoreProperties[name]?.takeIf { it.isNotBlank() }.orEmpty()
 
 val defaultSupabaseUrl = resolveDefaultEnvVar("SUPABASE_URL")
 val defaultSupabaseKey = resolveDefaultEnvVar("SUPABASE_PUBLISHABLE_KEY")
