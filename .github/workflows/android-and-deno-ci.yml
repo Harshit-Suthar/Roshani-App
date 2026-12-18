@@ -73,6 +73,9 @@ jobs:
       - name: Run Android JVM unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 
+      - name: Run Dependency Security Audit
+        run: ./gradlew :app:auditDependencies --no-daemon --stacktrace
+
       - name: Run Android Lint
         run: ./gradlew :app:lintDebug :app:lintRelease --no-daemon --stacktrace
 
