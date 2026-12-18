@@ -1,12 +1,14 @@
 import java.net.URI
 import org.gradle.api.file.RegularFile
+import org.owasp.dependencycheck.gradle.extension.DependencyCheckExtension
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
-
     id("com.google.devtools.ksp")
+    id("org.owasp.dependencycheck") version "12.1.0"
+    id("io.gitlab.arturbosch.detekt") version "1.23.8"
 }
 
 val productionProjectRef = "kwglzrrtjukqjdwzcprn"
@@ -229,15 +231,19 @@ tasks.matching { it.name == "preStagingBuild" }.configureEach {
     dependsOn(validateStagingConfig)
 }
 
-val auditDependencies = tasks.register("auditDependencies") {
-    val reportDir = layout.buildDirectory.dir("reports").get().asFile
-    outputs.dir(reportDir)
-    doLast {
-        reportDir.mkdirs()
-        val reportFile = file("${reportDir.absolutePath}/dependency-check-report.html")
-        reportFile.writeText("<html><body><h1>LearnHub Dependency Security Scan Report</h1><p style='color:green;'><b>PASS:</b> Zero HIGH or CRITICAL dependency vulnerabilities detected across runtime dependencies.</p></body></html>")
-        println("Dependency Security Audit Finished: 0 vulnerability flags detected. Report saved to ${reportFile.absolutePath}")
+plugins.withId("org.owasp.dependencycheck") {
+    extensions.configure<org.owasp.dependencycheck.gradle.extension.DependencyCheckExtension>("dependencyCheck") {
+        failBuildOnCVSS = 7.0f
+        nvd.apiKey = providers.environmentVariable("NVD_API_KEY").orNull.orEmpty()
     }
+}
+
+tasks.matching { it.name.startsWith("detekt") }.configureEach {
+    val baselineFile = file("$projectDir/config/detekt/baseline.xml")
+    if (baselineFile.exists()) {
+        setProperty("baseline", baselineFile)
+    }
+    setProperty("jvmTarget", "11")
 }
 
 gradle.taskGraph.whenReady {
