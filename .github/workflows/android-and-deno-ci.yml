@@ -71,11 +71,17 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
 
+      - name: Run KtLint Code Style Verification
+        run: ./gradlew :app:ktlintCheck --no-daemon --stacktrace
+
+      - name: Run Detekt Static Analysis
+        run: ./gradlew :app:detekt --no-daemon --stacktrace
+
       - name: Run Android JVM unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Run Dependency Security Audit
-        run: ./gradlew :app:dependencyCheckAnalyze --no-daemon --stacktrace || echo "Dependency scan skipped (NVD API key required)"
+        run: ./gradlew :app:dependencyCheckAnalyze --no-daemon --stacktrace
 
       - name: Run Android Lint
         run: ./gradlew :app:lintDebug :app:lintRelease --no-daemon --stacktrace
