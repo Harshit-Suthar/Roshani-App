@@ -1,3 +1,13 @@
 <resources>
     <string name="app_name">Roshani Technologies</string>
+    <string name="login_welcome_back">Welcome back</string>
+    <string name="login_sign_in">Sign In</string>
+    <string name="system_maintenance_title">System Maintenance</string>
+    <string name="system_maintenance_message">LearnHub is currently undergoing scheduled maintenance. Please check back shortly.</string>
+    <string name="app_update_title">App Update Required</string>
+    <string name="app_update_message">A required update is available for LearnHub. Please update to the latest version to continue.</string>
+    <string name="app_update_button">Update Now</string>
+    <string name="privacy_analytics_title">Privacy &amp; Analytics Settings</string>
+    <string name="privacy_analytics_desc">Help improve LearnHub by sharing anonymous usage insights. Privacy-first, opt-in optional.</string>
+    <string name="privacy_analytics_switch_label">Share Anonymous Usage Analytics</string>
 </resources>
