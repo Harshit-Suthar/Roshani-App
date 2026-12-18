@@ -1,6 +1,8 @@
 package com.example.learnhub
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -34,8 +36,8 @@ class PhaseE2SystemAndConsentUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Welcome back").assertIsDisplayed()
-        composeRule.onNodeWithText("Sign In").assertIsDisplayed()
+        composeRule.onNodeWithText("ROSHANI TECHNOLOGIES").assertIsDisplayed()
+        composeRule.onNode(hasClickAction().and(hasText("LOGIN"))).assertIsDisplayed()
     }
 
     @Test
@@ -57,9 +59,9 @@ class PhaseE2SystemAndConsentUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Email Address").performTextInput("student@learnhub.test")
+        composeRule.onNodeWithText("Email ID").performTextInput("student@learnhub.test")
         composeRule.onNodeWithText("Password").performTextInput("password123")
-        composeRule.onNodeWithText("Sign In").performClick()
+        composeRule.onNode(hasClickAction().and(hasText("LOGIN"))).performClick()
 
         assertEquals("student@learnhub.test", submittedEmail)
         assertEquals("password123", submittedPass)
