@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.learnhub.data.UserEntity
@@ -215,14 +216,14 @@ fun ProfileScreen(
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
                     Text(
-                        text = "Privacy & Analytics Settings",
+                        text = stringResource(R.string.privacy_analytics_title),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = NavyAbyss
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Help improve LearnHub by sharing anonymous usage insights. Privacy-first, opt-in optional.",
+                        text = stringResource(R.string.privacy_analytics_desc),
                         style = MaterialTheme.typography.bodySmall,
                         color = SteelBlue
                     )
@@ -233,7 +234,7 @@ fun ProfileScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Share Anonymous Usage Analytics",
+                            text = stringResource(R.string.privacy_analytics_switch_label),
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = NavyAbyss

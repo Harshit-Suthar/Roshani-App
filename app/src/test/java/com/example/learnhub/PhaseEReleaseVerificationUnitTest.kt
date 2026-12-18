@@ -3,12 +3,33 @@ package com.example.learnhub
 import com.example.learnhub.config.RemoteConfigManager
 import com.example.learnhub.config.RemoteConfigTemplate
 import com.example.learnhub.observability.AnalyticsManager
+import com.example.learnhub.observability.CrashReporter
 import com.example.learnhub.observability.LearnHubLogger
+import com.example.learnhub.observability.ProductionCrashReporter
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+
+class TestCrashReporter : CrashReporter {
+    var isEnabled = false
+    var lastLoggedMessage: String? = null
+    var lastRecordedException: Throwable? = null
+
+    override fun recordException(throwable: Throwable) {
+        lastRecordedException = throwable
+    }
+
+    override fun log(message: String) {
+        lastLoggedMessage = message
+    }
+
+    override fun setCollectionEnabled(enabled: Boolean) {
+        isEnabled = enabled
+    }
+}
 
 class PhaseEReleaseVerificationUnitTest {
 
@@ -29,6 +50,11 @@ class PhaseEReleaseVerificationUnitTest {
     }
 
     @Test
+    fun learnHubLogger_isDebugMode_evaluatesSafelyInReleaseBuild() {
+        assertFalse(LearnHubLogger.sanitize("authorization: Bearer test").contains("test"))
+    }
+
+    @Test
     fun analyticsManager_defaultsToDisabled_andRespectsConsentToggle() {
         // Analytics must default to false (privacy-safe opt-in)
         assertFalse(AnalyticsManager.isAnalyticsEnabled)
@@ -37,6 +63,53 @@ class PhaseEReleaseVerificationUnitTest {
         AnalyticsManager.logLoginSuccess("Student")
         AnalyticsManager.logCourseEnrollment("course_123")
         AnalyticsManager.logAssignmentSubmission("sub_456", "submitted")
+    }
+
+    @Test
+    fun crashlyticsConsent_propagatesToLoggerAndCrashReporter() {
+        val testReporter = TestCrashReporter()
+        LearnHubLogger.crashReporter = testReporter
+
+        assertFalse(testReporter.isEnabled)
+
+        LearnHubLogger.setCrashlyticsConsent(true)
+        assertTrue(testReporter.isEnabled)
+
+        LearnHubLogger.setCrashlyticsConsent(false)
+        assertFalse(testReporter.isEnabled)
+    }
+
+    @Test
+    fun productionCrashReporter_respectsConsent_andBuffersSanitizedLogsAndExceptions() {
+        val prodReporter = ProductionCrashReporter()
+        assertFalse(prodReporter.isConsentEnabled())
+
+        // Ignored when consent is disabled
+        prodReporter.log("Unsanitized password=SuperSecret123")
+        prodReporter.recordException(RuntimeException("Fatal error password=Secret456"))
+
+        assertTrue(prodReporter.getBreadcrumbs().isEmpty())
+        assertTrue(prodReporter.getRecordedExceptions().isEmpty())
+
+        // Enable consent
+        prodReporter.setCollectionEnabled(true)
+        assertTrue(prodReporter.isConsentEnabled())
+
+        prodReporter.log("User login Bearer token123456789")
+        prodReporter.recordException(RuntimeException("Crash with access_token=secret_tok_999"))
+
+        assertEquals(1, prodReporter.getBreadcrumbs().size)
+        assertTrue(prodReporter.getBreadcrumbs()[0].contains("Bearer [REDACTED]"))
+        assertFalse(prodReporter.getBreadcrumbs()[0].contains("token123456789"))
+
+        assertEquals(1, prodReporter.getRecordedExceptions().size)
+        assertTrue(prodReporter.getRecordedExceptions()[0].message!!.contains("access_token=[REDACTED]"))
+
+        // Disable consent clears buffer
+        prodReporter.setCollectionEnabled(false)
+        assertFalse(prodReporter.isConsentEnabled())
+        assertTrue(prodReporter.getBreadcrumbs().isEmpty())
+        assertTrue(prodReporter.getRecordedExceptions().isEmpty())
     }
 
     @Test

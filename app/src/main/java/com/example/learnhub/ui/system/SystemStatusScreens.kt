@@ -1,6 +1,5 @@
 package com.example.learnhub.ui.system
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -16,13 +15,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.learnhub.R
 
 @Composable
 fun MaintenanceModeScreen(
-    message: String = "LearnHub is currently undergoing scheduled maintenance. Please check back shortly."
+    message: String = stringResource(R.string.system_maintenance_message)
 ) {
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -36,7 +37,7 @@ fun MaintenanceModeScreen(
             verticalArrangement = Arrangement.Center
         ) {
             Text(
-                text = "System Maintenance",
+                text = stringResource(R.string.system_maintenance_title),
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
@@ -55,7 +56,7 @@ fun MaintenanceModeScreen(
 
 @Composable
 fun ForceUpdateScreen(
-    message: String = "A required update is available for LearnHub. Please update to the latest version to continue.",
+    message: String = stringResource(R.string.app_update_message),
     onUpdateClick: () -> Unit = {}
 ) {
     Surface(
@@ -70,7 +71,7 @@ fun ForceUpdateScreen(
             verticalArrangement = Arrangement.Center
         ) {
             Text(
-                text = "App Update Required",
+                text = stringResource(R.string.app_update_title),
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
@@ -89,8 +90,9 @@ fun ForceUpdateScreen(
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.fillMaxWidth(0.8f)
             ) {
-                Text(text = "Update Now")
+                Text(text = stringResource(R.string.app_update_button))
             }
         }
     }
 }
+

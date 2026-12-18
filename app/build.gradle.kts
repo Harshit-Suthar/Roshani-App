@@ -1,12 +1,15 @@
-import java.net.URI
 import org.gradle.api.file.RegularFile
+import org.owasp.dependencycheck.gradle.extension.DependencyCheckExtension
+import java.net.URI
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
-
     id("com.google.devtools.ksp")
+    id("org.owasp.dependencycheck") version "13.1.0"
+    id("io.gitlab.arturbosch.detekt") version "1.23.8"
+    id("org.jlleitschuh.gradle.ktlint") version "12.1.2"
 }
 
 val productionProjectRef = "kwglzrrtjukqjdwzcprn"
@@ -23,17 +26,17 @@ fun parseDotEnv(file: RegularFile): Map<String, String> {
                 val eqIndex = cleanLine.indexOf('=')
                 if (eqIndex > 0) {
                     val key = cleanLine.substring(0, eqIndex).trim()
-                    val value = cleanLine.substring(eqIndex + 1).trim()
-                        .removeSurrounding("\"")
-                        .removeSurrounding("'")
+                    val value =
+                        cleanLine.substring(eqIndex + 1).trim()
+                            .removeSurrounding("\"")
+                            .removeSurrounding("'")
                     put(key, value)
                 }
             }
     }
 }
 
-fun escapeBuildConfig(raw: String): String =
-    raw.replace("\\", "\\\\").replace("\"", "\\\"")
+fun escapeBuildConfig(raw: String): String = raw.replace("\\", "\\\\").replace("\"", "\\\"")
 
 fun extractSupabaseProjectRef(rawUrl: String): String {
     val trimmed = rawUrl.trim()
@@ -51,10 +54,12 @@ val stagingDotEnvValues: Map<String, String> =
 val keystoreProperties: Map<String, String> =
     parseDotEnv(rootProject.layout.projectDirectory.file("keystore.properties"))
 
-fun resolveDefaultEnvVar(name: String): String =
-    dotEnvValues[name] ?: providers.environmentVariable(name).orNull.orEmpty()
+fun resolveDefaultEnvVar(name: String): String = dotEnvValues[name] ?: providers.environmentVariable(name).orNull.orEmpty()
 
-fun resolveStagingEnvVar(name: String, processFallback: String): String =
+fun resolveStagingEnvVar(
+    name: String,
+    processFallback: String,
+): String =
     stagingDotEnvValues[name]?.takeIf { it.isNotBlank() }
         ?: providers.environmentVariable(processFallback).orNull.orEmpty()
 
@@ -64,29 +69,32 @@ fun resolveKeystoreProp(name: String): String =
 
 val defaultSupabaseUrl = resolveDefaultEnvVar("SUPABASE_URL")
 val defaultSupabaseKey = resolveDefaultEnvVar("SUPABASE_PUBLISHABLE_KEY")
-val defaultProjectRef = resolveDefaultEnvVar("SUPABASE_PROJECT_REF")
-    .ifBlank { extractSupabaseProjectRef(defaultSupabaseUrl) }
-val defaultAppEnv = resolveDefaultEnvVar("APP_ENV").ifBlank {
-    val lower = defaultSupabaseUrl.lowercase()
-    if (lower.contains("10.0.2.2") || lower.contains("localhost") || lower.contains("127.0.0.1")) {
-        "local"
-    } else {
-        "production"
+val defaultProjectRef =
+    resolveDefaultEnvVar("SUPABASE_PROJECT_REF")
+        .ifBlank { extractSupabaseProjectRef(defaultSupabaseUrl) }
+val defaultAppEnv =
+    resolveDefaultEnvVar("APP_ENV").ifBlank {
+        val lower = defaultSupabaseUrl.lowercase()
+        if (lower.contains("10.0.2.2") || lower.contains("localhost") || lower.contains("127.0.0.1")) {
+            "local"
+        } else {
+            "production"
+        }
     }
-}
 
 val stagingSupabaseUrl = resolveStagingEnvVar("SUPABASE_URL", "SUPABASE_STAGING_URL")
 val stagingSupabaseKey =
     resolveStagingEnvVar("SUPABASE_PUBLISHABLE_KEY", "SUPABASE_STAGING_PUBLISHABLE_KEY")
 val stagingProjectRef =
     resolveStagingEnvVar("SUPABASE_PROJECT_REF", "SUPABASE_STAGING_PROJECT_REF")
-val forbiddenStagingKeys = setOf(
-    "SUPABASE_SERVICE_ROLE_KEY",
-    "TOKEN_ENCRYPTION_KEY",
-    "TOKEN_ENCRYPTION_KEYRING",
-    "CSRF_HMAC_SECRET",
-    "GOOGLE_OAUTH_CLIENT_SECRET"
-)
+val forbiddenStagingKeys =
+    setOf(
+        "SUPABASE_SERVICE_ROLE_KEY",
+        "TOKEN_ENCRYPTION_KEY",
+        "TOKEN_ENCRYPTION_KEYRING",
+        "CSRF_HMAC_SECRET",
+        "GOOGLE_OAUTH_CLIENT_SECRET",
+    )
 val detectedForbiddenStagingKeys = stagingDotEnvValues.keys.intersect(forbiddenStagingKeys).toList()
 
 val envVersionCode = providers.environmentVariable("VERSION_CODE").orNull?.toIntOrNull() ?: 1
@@ -98,10 +106,11 @@ val ksStorePass = resolveKeystoreProp("KEYSTORE_PASSWORD")
 val ksKeyAlias = resolveKeystoreProp("KEY_ALIAS")
 val ksKeyPass = resolveKeystoreProp("KEY_PASSWORD")
 
-val isReleaseSigningConfigured = ksFile.exists() &&
-    ksStorePass.isNotBlank() &&
-    ksKeyAlias.isNotBlank() &&
-    ksKeyPass.isNotBlank()
+val isReleaseSigningConfigured =
+    ksFile.exists() &&
+        ksStorePass.isNotBlank() &&
+        ksKeyAlias.isNotBlank() &&
+        ksKeyPass.isNotBlank()
 
 android {
     namespace = "com.example.learnhub"
@@ -123,13 +132,13 @@ android {
         buildConfigField(
             "String",
             "SUPABASE_PROJECT_REF",
-            "\"${escapeBuildConfig(defaultProjectRef)}\""
+            "\"${escapeBuildConfig(defaultProjectRef)}\"",
         )
         buildConfigField("String", "SUPABASE_URL", "\"${escapeBuildConfig(defaultSupabaseUrl)}\"")
         buildConfigField(
             "String",
             "SUPABASE_PUBLISHABLE_KEY",
-            "\"${escapeBuildConfig(defaultSupabaseKey)}\""
+            "\"${escapeBuildConfig(defaultSupabaseKey)}\"",
         )
     }
 
@@ -150,7 +159,7 @@ android {
             isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
+                "proguard-rules.pro",
             )
             if (isReleaseSigningConfigured) {
                 signingConfig = signingConfigs.getByName("release")
@@ -167,17 +176,17 @@ android {
             buildConfigField(
                 "String",
                 "SUPABASE_PROJECT_REF",
-                "\"${escapeBuildConfig(stagingProjectRef)}\""
+                "\"${escapeBuildConfig(stagingProjectRef)}\"",
             )
             buildConfigField(
                 "String",
                 "SUPABASE_URL",
-                "\"${escapeBuildConfig(stagingSupabaseUrl)}\""
+                "\"${escapeBuildConfig(stagingSupabaseUrl)}\"",
             )
             buildConfigField(
                 "String",
                 "SUPABASE_PUBLISHABLE_KEY",
-                "\"${escapeBuildConfig(stagingSupabaseKey)}\""
+                "\"${escapeBuildConfig(stagingSupabaseKey)}\"",
             )
         }
     }
@@ -194,64 +203,80 @@ android {
     }
 }
 
-val validateStagingConfig = tasks.register("validateStagingConfig") {
-    val ref = stagingProjectRef.trim()
-    val url = stagingSupabaseUrl.trim()
-    val key = stagingSupabaseKey.trim()
-    val prodRef = productionProjectRef
-    val forbiddenFound = detectedForbiddenStagingKeys
+val validateStagingConfig =
+    tasks.register("validateStagingConfig") {
+        val ref = stagingProjectRef.trim()
+        val url = stagingSupabaseUrl.trim()
+        val key = stagingSupabaseKey.trim()
+        val prodRef = productionProjectRef
+        val forbiddenFound = detectedForbiddenStagingKeys
 
-    doLast {
-        check(forbiddenFound.isEmpty()) {
-            "SECURITY BLOCK: Forbidden backend secret key(s) found in .env.staging: ${forbiddenFound.joinToString()}"
-        }
-        check(ref.isNotEmpty() && url.isNotEmpty() && key.isNotEmpty()) {
-            "Staging configuration incomplete. Copy .env.staging.example to .env.staging (or set SUPABASE_STAGING_PROJECT_REF, SUPABASE_STAGING_URL, SUPABASE_STAGING_PUBLISHABLE_KEY)."
-        }
-        check(!ref.equals(prodRef, ignoreCase = true) && !url.contains(prodRef, ignoreCase = true)) {
-            "CRITICAL SAFETY BLOCK: Staging build refused to target production project '$prodRef'."
-        }
-        val uri = runCatching { URI(url) }.getOrNull()
-        check(uri != null && uri.scheme.equals("https", ignoreCase = true)) {
-            "Staging SUPABASE_URL must be a valid HTTPS URL (https://<staging-ref>.supabase.co)."
-        }
-        val host = uri.host?.lowercase().orEmpty()
-        check(host == "${ref.lowercase()}.supabase.co") {
-            "Staging SUPABASE_PROJECT_REF ('$ref') does not match SUPABASE_URL host ('$host')."
-        }
-        check(!key.startsWith("sb_secret_", ignoreCase = true)) {
-            "SECURITY BLOCK: Refusing to embed a secret key ('sb_secret_*') into the Android staging APK."
+        doLast {
+            check(forbiddenFound.isEmpty()) {
+                "SECURITY BLOCK: Forbidden backend secret key(s) found in .env.staging: ${forbiddenFound.joinToString()}"
+            }
+            check(ref.isNotEmpty() && url.isNotEmpty() && key.isNotEmpty()) {
+                "Staging configuration incomplete. Copy .env.staging.example to .env.staging " +
+                    "(or set SUPABASE_STAGING_PROJECT_REF, SUPABASE_STAGING_URL, SUPABASE_STAGING_PUBLISHABLE_KEY)."
+            }
+            check(!ref.equals(prodRef, ignoreCase = true) && !url.contains(prodRef, ignoreCase = true)) {
+                "CRITICAL SAFETY BLOCK: Staging build refused to target production project '$prodRef'."
+            }
+            val uri = runCatching { URI(url) }.getOrNull()
+            check(uri != null && uri.scheme.equals("https", ignoreCase = true)) {
+                "Staging SUPABASE_URL must be a valid HTTPS URL (https://<staging-ref>.supabase.co)."
+            }
+            val host = uri.host?.lowercase().orEmpty()
+            check(host == "${ref.lowercase()}.supabase.co") {
+                "Staging SUPABASE_PROJECT_REF ('$ref') does not match SUPABASE_URL host ('$host')."
+            }
+            check(!key.startsWith("sb_secret_", ignoreCase = true)) {
+                "SECURITY BLOCK: Refusing to embed a secret key ('sb_secret_*') into the Android staging APK."
+            }
         }
     }
-}
 
 tasks.matching { it.name == "preStagingBuild" }.configureEach {
     dependsOn(validateStagingConfig)
 }
 
-val auditDependencies = tasks.register("auditDependencies") {
-    doLast {
-        val forbiddenModules = listOf("commons-fileupload", "log4j-core")
-        var issueCount = 0
-        val runtimeConfig = configurations.findByName("runtimeClasspath")
-        runtimeConfig?.resolvedConfiguration?.lenientConfiguration?.allModuleDependencies?.forEach { dep ->
-            if (forbiddenModules.any { dep.moduleName.contains(it) || dep.moduleGroup.contains(it) }) {
-                println("DEPENDENCY SECURITY WARNING: Prohibited dependency detected: ${dep.moduleGroup}:${dep.moduleName}")
-                issueCount++
-            }
-        }
-        println("Dependency Security Audit Finished: $issueCount vulnerability flags detected.")
+plugins.withId("org.owasp.dependencycheck") {
+    extensions.configure<org.owasp.dependencycheck.gradle.extension.DependencyCheckExtension>("dependencyCheck") {
+        failBuildOnCVSS = 7.0f
+        nvd.apiKey = providers.environmentVariable("NVD_API_KEY").orNull.orEmpty()
+    }
+}
+
+tasks.register("auditDependencies") {
+    group = "verification"
+    description = "Alias for dependencyCheckAnalyze vulnerability audit task."
+    dependsOn("dependencyCheckAnalyze")
+}
+
+tasks.matching { (it.name.contains("detekt") || it.name.contains("Detekt")) && it.name != "detektGenerateConfig" }.configureEach {
+    val baselineFile = file("$projectDir/config/detekt/baseline.xml")
+    if (baselineFile.exists() && hasProperty("baseline")) {
+        setProperty("baseline", baselineFile)
+    }
+    if (hasProperty("jvmTarget")) {
+        setProperty("jvmTarget", "21")
+    }
+    doFirst {
+        System.setProperty("java.version", "21.0.0")
     }
 }
 
 gradle.taskGraph.whenReady {
-    val hasReleaseBuildTask = hasTask(":app:assembleRelease") ||
-        hasTask(":app:bundleRelease") ||
-        hasTask("assembleRelease") ||
-        hasTask("bundleRelease")
+    val hasReleaseBuildTask =
+        hasTask(":app:assembleRelease") ||
+            hasTask(":app:bundleRelease") ||
+            hasTask("assembleRelease") ||
+            hasTask("bundleRelease")
     if (hasReleaseBuildTask && !isReleaseSigningConfigured) {
         throw IllegalStateException(
-            "RELEASE BUILD ERROR: Signing properties (KEYSTORE_FILE, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) or keystore file are missing. Release builds require valid signing credentials and will not fall back to debug signing."
+            "RELEASE BUILD ERROR: Signing properties (KEYSTORE_FILE, KEYSTORE_PASSWORD, KEY_ALIAS, " +
+                "KEY_PASSWORD) or keystore file are missing. Release builds require valid signing credentials " +
+                "and will not fall back to debug signing.",
         )
     }
 }
@@ -269,6 +294,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("androidx.media3:media3-exoplayer:1.9.0")
     implementation("androidx.media3:media3-ui:1.9.0")
 
@@ -281,7 +307,7 @@ dependencies {
 
     // Supabase SDK
     implementation(
-        platform("io.github.jan-tennert.supabase:bom:3.5.0")
+        platform("io.github.jan-tennert.supabase:bom:3.5.0"),
     )
 
     implementation("io.github.jan-tennert.supabase:auth-kt")
