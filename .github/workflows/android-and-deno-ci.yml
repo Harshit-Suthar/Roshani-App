@@ -26,6 +26,8 @@ jobs:
   deno-verification:
     name: Deno Type Check & Edge Function Tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -51,6 +53,8 @@ jobs:
   android-build-and-unit-tests:
     name: Android JVM Tests, Lint & Debug Build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     env:
       SUPABASE_URL: https://ci-placeholder.supabase.co
       SUPABASE_PUBLISHABLE_KEY: ci-placeholder-publishable-key
@@ -104,6 +108,8 @@ jobs:
   android-release-bundle:
     name: Android Release AAB & R8 Mapping Bundle
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     env:
       SUPABASE_URL: https://ci-placeholder.supabase.co
       SUPABASE_PUBLISHABLE_KEY: ci-placeholder-publishable-key
@@ -149,6 +155,8 @@ jobs:
   android-instrumented-tests:
     name: Android Instrumented Tests (Emulator Runner)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     needs: android-build-and-unit-tests
     env:
       SUPABASE_URL: https://ci-placeholder.supabase.co
