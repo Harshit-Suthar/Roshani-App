@@ -1,0 +1,7 @@
+# Baseline Profile rules for LearnHub app startup optimization
+HSPLcom/example/learnhub/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/example/learnhub/LearnHubApplication;->onCreate()V
+HSPLcom/example/learnhub/SupabaseClientProvider;->initialize(Landroid/content/Context;)V
+HSPLcom/example/learnhub/auth/SecureTokenStorage;-><init>(Landroid/content/Context;)V
+HSPLcom/example/learnhub/config/RemoteConfigManager;->initialize(Landroid/content/Context;)V
+HSPLcom/example/learnhub/observability/AnalyticsManager;->initialize(Landroid/content/Context;)V

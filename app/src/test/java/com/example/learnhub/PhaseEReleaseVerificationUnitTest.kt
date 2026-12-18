@@ -4,7 +4,7 @@ import com.example.learnhub.config.RemoteConfigManager
 import com.example.learnhub.config.RemoteConfigTemplate
 import com.example.learnhub.observability.AnalyticsManager
 import com.example.learnhub.observability.LearnHubLogger
-import org.junit.Assert.assertEquals
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -67,5 +67,21 @@ class PhaseEReleaseVerificationUnitTest {
         )
         assertTrue(RemoteConfigManager.isMaintenanceMode())
         assertFalse(RemoteConfigManager.isFeatureEnabled("storage_upload"))
+    }
+
+    @Test
+    fun remoteConfigManager_fetchFallback_handlesNullClientSafely() = runBlocking {
+        RemoteConfigManager.updateConfig(
+            RemoteConfigTemplate(
+                minSupportedVersionCode = 2,
+                isMaintenanceMode = false
+            )
+        )
+
+        // Fetching with null Supabase client must fall back safely to current cached template
+        RemoteConfigManager.fetchRemoteConfig(null, context = null)
+
+        assertTrue(RemoteConfigManager.isForceUpdateRequired(currentVersionCode = 1))
+        assertFalse(RemoteConfigManager.isMaintenanceMode())
     }
 }
