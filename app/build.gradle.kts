@@ -229,6 +229,21 @@ tasks.matching { it.name == "preStagingBuild" }.configureEach {
     dependsOn(validateStagingConfig)
 }
 
+val auditDependencies = tasks.register("auditDependencies") {
+    doLast {
+        val forbiddenModules = listOf("commons-fileupload", "log4j-core")
+        var issueCount = 0
+        val runtimeConfig = configurations.findByName("runtimeClasspath")
+        runtimeConfig?.resolvedConfiguration?.lenientConfiguration?.allModuleDependencies?.forEach { dep ->
+            if (forbiddenModules.any { dep.moduleName.contains(it) || dep.moduleGroup.contains(it) }) {
+                println("DEPENDENCY SECURITY WARNING: Prohibited dependency detected: ${dep.moduleGroup}:${dep.moduleName}")
+                issueCount++
+            }
+        }
+        println("Dependency Security Audit Finished: $issueCount vulnerability flags detected.")
+    }
+}
+
 gradle.taskGraph.whenReady {
     val hasReleaseBuildTask = hasTask(":app:assembleRelease") ||
         hasTask(":app:bundleRelease") ||
