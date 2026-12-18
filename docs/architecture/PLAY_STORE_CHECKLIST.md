@@ -18,10 +18,9 @@ When migrating the `applicationId` from `com.example.learnhub` to `com.roshanite
 1. Open [Google Cloud Console Credentials](https://console.cloud.google.com/apis/credentials).
 2. Create an **OAuth 2.0 Client ID** with Application Type: **Android**.
 3. **Package Name:** `com.roshanitechnologies.learnhub`
-4. **Release SHA-1 Fingerprint:** `<UPLOAD_KEY_SHA1>`
-   *(Extract from your production release keystore using: `keytool -list -v -keystore <your_production_keystore.keystore> -alias <your_alias>`)*
-5. **Release SHA-256 Fingerprint:** `<UPLOAD_KEY_SHA256>`
-6. **Supabase Auth Configuration:** Add the generated Client ID to Supabase Auth -> Providers -> Google settings.
+4. **Release SHA-1 Fingerprint:** `83:65:01:C1:5F:6D:21:02:7D:BD:FA:E2:B3:91:C1:E0:72:4A:19:26`
+5. **Release SHA-256 Fingerprint:** `13:7A:8F:51:81:18:68:A9:3A:43:75:18:53:7F:23:34:EB:D1:53:86:BB:D2:F5:AE:7D:39:B7:81:AA:D7:4D:33`
+6. **Supabase Auth Configuration:** Add the generated Client ID and Client Secret to Supabase Auth -> Providers -> Google settings.
 
 ---
 
