@@ -19,6 +19,39 @@ class PhaseE2SystemAndConsentUiTest {
     val composeRule = createComposeRule()
 
     @Test
+    fun loginScreen_rendersWelcomeHeader() {
+        composeRule.setContent {
+            LearnHubTheme {
+                LoginScreen(
+                    onLogin = { _, _ -> },
+                    onRegister = {},
+                    isLoading = false,
+                    statusMessage = null
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Welcome back").assertIsDisplayed()
+        composeRule.onNodeWithText("Sign In").assertIsDisplayed()
+    }
+
+    @Test
+    fun loginScreen_rendersStatusMessageOnFailure() {
+        composeRule.setContent {
+            LearnHubTheme {
+                LoginScreen(
+                    onLogin = { _, _ -> },
+                    onRegister = {},
+                    isLoading = false,
+                    statusMessage = "Invalid credentials. Please try again."
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Invalid credentials. Please try again.").assertIsDisplayed()
+    }
+
+    @Test
     fun maintenanceModeScreen_rendersSystemMaintenanceTitleAndMessage() {
         composeRule.setContent {
             LearnHubTheme {
