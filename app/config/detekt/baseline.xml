@@ -867,6 +867,7 @@
     <ID>MaxLineLength:LearnHubDatabase.kt$LearnHubDatabase.Companion.&lt;no name provided&gt;$db.execSQL("CREATE INDEX IF NOT EXISTS `index_quiz_questions_quizId_sortOrder` ON `quiz_questions` (`quizId`, `sortOrder`)")</ID>
     <ID>MaxLineLength:LearnHubDatabase.kt$LearnHubDatabase.Companion.&lt;no name provided&gt;$db.execSQL("CREATE INDEX IF NOT EXISTS `index_quizzes_courseId_isPublished` ON `quizzes` (`courseId`, `isPublished`)")</ID>
     <ID>MaxLineLength:LearnHubDatabase.kt$LearnHubDatabase.Companion.&lt;no name provided&gt;$db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_quiz_answers_attemptId_questionId` ON `quiz_answers` (`attemptId`, `questionId`)")</ID>
+    <ID>MaxLineLength:LearnHubLogger.kt$ProductionCrashReporter$val method = instance.javaClass.getMethod("setCrashlyticsCollectionEnabled", Boolean::class.javaPrimitiveType)</ID>
     <ID>MaxLineLength:LearnHubLogger.kt$SafeCrashReporter$// Safe fallback - when Firebase Crashlytics SDK is attached, calls FirebaseCrashlytics.getInstance().recordException(...)</ID>
     <ID>MaxLineLength:LearningDashboardSection.kt$color = if (attempt.passed) SuccessGreen.copy(alpha = 0.14f) else DangerRed.copy(alpha = 0.12f)</ID>
     <ID>MaxLineLength:LearningDashboardSection.kt$text = "${attempt.scorePoints}/${attempt.maxPoints} pts • ${dateFmt.format(Date(attempt.startedAt))}"</ID>
@@ -1392,7 +1393,6 @@
     <ID>TooManyFunctions:UserDao.kt$UserDao</ID>
     <ID>UnusedParameter:MainActivity.kt$onLogout: () -&gt; Unit = {}</ID>
     <ID>UnusedPrivateProperty:AssessmentAndContentRepositories.kt$LearningDashboardRepository$private val lessonProgressDao: LessonProgressDao</ID>
-    <ID>UnusedPrivateProperty:LearnHubLogger.kt$SafeCrashReporter$val sanitized = LearnHubLogger.sanitize(message)</ID>
     <ID>UseCheckOrError:AuthRepository.kt$SupabaseAuthBackendGateway$throw IllegalStateException("No authenticated Supabase user found.")</ID>
     <ID>UseCheckOrError:AuthSecurityTest.kt$AuthSecurityTest.FakeAuthBackendGateway$throw IllegalStateException("No session")</ID>
     <ID>UseCheckOrError:AuthSecurityTest.kt$AuthSecurityTest.FakeAuthBackendGateway$throw IllegalStateException("Profile missing for $uid")</ID>
