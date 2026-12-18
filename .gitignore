@@ -1,28 +1,63 @@
+# Built application files
+*.apk
+*.aar
+*.ap_
+*.aab
+
+# Files for the ART/DALVIK VM
+*.dex
+
+# Java class files
+*.class
+
+# Generated files
+bin/
+gen/
+out/
+build/
+*/build
+
+# Gradle files
+.gradle/
+
+# Local configuration file (sdk path, etc)
+local.properties
+
+# Android Studio / IntelliJ IDEA
+.idea/
 *.iml
-.gradle
-/local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
+*.iws
+*.ipr
+
+# Kotlin
+.kotlin/
+
+# System and log files
 .DS_Store
-/build
-/captures
+hs_err_pid*.log
+captures/
 .externalNativeBuild
 .cxx
-local.properties
-.kotlin/
-hs_err_pid*.log
+
+# Secrets, Keystores & Environment Files
 .env
 .env.*
 !.env.example
-!.env.staging.example
-supabase/.temp/
+!.env*.example
 *.keystore
 *.jks
 *.p12
 *.key
 release.properties
 keystore.properties
+google-services.json
+**/google-services.json
+
+# Private review directory
+docs/_private_review/
+
+# Supabase local artifacts
+supabase/.temp/
+supabase/.branches/
+supabase/.env
+.supabase/
